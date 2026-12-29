@@ -1,6 +1,7 @@
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 from uuid import UUID
+from pydantic import AwareDatetime
 
 from pydantic import (
     AfterValidator,
@@ -156,3 +157,28 @@ class ProviderResult(BaseModel):
                 raise ValueError("Failure cannot have an answer")
 
         return self
+
+class ClaimedJob(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    job_id: UUID
+    question: str
+    context: Literal[""]
+    options: ProviderOptions
+    seconds_remaining: float = Field(ge=0, strict=True, allow_inf_nan=False)
+
+    @field_validator("question")
+    @classmethod
+    def validate_question(cls, value: str) -> str:
+        return VerifiedJobInput.validate_question(value)
+
+class JobCompletion(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    job_id: UUID
+    execution_id: UUID
+    result: ProviderResult
+    worker_started_at: AwareDatetime
+    worker_finished_at: AwareDatetime
+    options: ProviderOptions
+    worker_elapsed_ms: int = Field(ge=0, strict=True)
