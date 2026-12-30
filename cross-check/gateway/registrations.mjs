@@ -1,16 +1,14 @@
+import {
+  DB_NOW_MS, EXECUTION_AND_RETURN_MS, PICKUP_MS, isAuthenticatedId, modelForProvider, validText,
+} from "./contracts.mjs";
 import { MAX_QUESTION_BYTES, importQuestionKey, openQuestion, sealQuestion } from "./question-cipher.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const MODELS = new Map([["gpt", "gpt-6.1-sol"], ["claude", "claude-sonnet-5-5"]]);
 const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 const OPTION_FIELDS = ["provider", "model", "reasoning_effort", "web_search"];
 const REGISTRATION_FIELDS = ["question", ...OPTION_FIELDS];
 const CROSSCHECK_FIELDS = ["test_question_id", "question", "context", "initial_answer", ...OPTION_FIELDS];
-const PICKUP_MS = 12_000;
-const EXECUTION_AND_RETURN_MS = 90_000 + 15_000;
 const MAX_PENDING = 4;
-const encoder = new TextEncoder();
-const DB_NOW_MS = "CAST(round(unixepoch('subsec') * 1000) AS INTEGER)";
 
 const FIND_REGISTRATION = `
     SELECT r.id, r.owner_id, r.question_ciphertext, r.provider, r.model,
@@ -40,26 +38,15 @@ function isRecord(value) {
     [Object.prototype, null].includes(Object.getPrototypeOf(value));
 }
 
-function isAuthenticatedId(value) {
-  return typeof value === "string" && value.length > 0 && value === value.trim() &&
-    !/[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(value);
-}
-
-function validText(value, maxBytes) {
-  return typeof value === "string" && value.length <= maxBytes &&
-    !/^[\p{White_Space}\uFEFF\u001c-\u001f]*$/u.test(value) &&
-    !/[\uD800-\uDFFF]/u.test(value) && encoder.encode(value).length <= maxBytes;
-}
-
 function parseRegistration(input) {
   if (!isRecord(input) || !Object.keys(input).every((name) => REGISTRATION_FIELDS.includes(name)) ||
       !Object.hasOwn(input, "question") || !validText(input.question, MAX_QUESTION_BYTES)) {
     return null;
   }
-  const {
-    question, provider = "gpt", model = MODELS.get(provider), reasoning_effort = "medium", web_search = false,
-  } = input;
-  if (!MODELS.has(provider) || MODELS.get(provider) !== model ||
+  const { question, provider = "gpt", reasoning_effort = "medium", web_search = false } = input;
+  const expectedModel = modelForProvider(provider);
+  const { model = expectedModel } = input;
+  if (!expectedModel || expectedModel !== model ||
       !EFFORTS.has(reasoning_effort) || typeof web_search !== "boolean") {
     return null;
   }

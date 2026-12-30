@@ -1,13 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
 import { importQuestionKey, openQuestion } from "../question-cipher.mjs";
 import { createRegistrationService } from "../registrations.mjs";
+import { START_TIME as REGISTERED_AT, createTestDatabase, randomKey } from "./database-fixture.mjs";
 
-const MIGRATION = readFileSync(new URL("../migrations/0001_initial.sql", import.meta.url), "utf-8");
-const REGISTERED_AT = 1_800_000_000_000;
 const OWNER = "owner-1";
 const OTHER_OWNER = "owner-2";
 const QUESTION = "\uFEFF  질문 원문\r\ncafe\u0301 😀  ";
@@ -16,36 +13,8 @@ const GPT = { provider: "gpt", model: "gpt-6.1-sol", reasoning_effort: "medium",
 const CLAUDE = { provider: "claude", model: "claude-sonnet-5-5", reasoning_effort: "high", web_search: true };
 const QUEUE_UNAVAILABLE = { status: "queue_unavailable" };
 
-function randomKey() {
-  return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
-}
-
-function fixture(t, { fixedClock = true } = {}) {
-  const sql = new DatabaseSync(":memory:");
-  t.after(() => sql.close());
-  sql.exec(MIGRATION);
-  const clock = { now: REGISTERED_AT };
-  if (fixedClock) {
-    sql.function("unixepoch", (modifier) => {
-      assert.equal(modifier, "subsec");
-      return clock.now / 1000;
-    });
-  }
-  const calls = [];
-  const hooks = { before: () => {}, after: (_statement, row) => row };
-  const db = {
-    prepare: (statement) => {
-      const bind = (...args) => ({
-        first: async () => {
-          calls.push({ statement, args });
-          await hooks.before(statement);
-          const row = sql.prepare(statement).get(...args) ?? null;
-          return hooks.after(statement, row);
-        },
-      });
-      return { ...bind(), bind };
-    },
-  };
+function fixture(t, options) {
+  const { db, sql, clock, calls, hooks } = createTestDatabase(t, options);
   const questionEncryptionKey = randomKey();
   const makeService = (overrides = {}) => createRegistrationService({
     db, questionEncryptionKey, ...overrides,
