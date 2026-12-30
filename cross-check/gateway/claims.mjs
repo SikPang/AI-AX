@@ -1,5 +1,5 @@
 import {
-  DB_NOW_MS, EXECUTION_AND_RETURN_MS, PICKUP_MS, isAuthenticatedId, modelForProvider, validText,
+  DB_NOW_MS, EXECUTION_AND_RETURN_MS, PICKUP_MS, isScopedWorker, modelForProvider, validText,
 } from "./contracts.mjs";
 import { MAX_QUESTION_BYTES, importQuestionKey, openQuestion } from "./question-cipher.mjs";
 
@@ -64,10 +64,10 @@ export function createClaimService({ db, questionEncryptionKey }) {
   let questionKey;
 
   async function claimJob(authenticatedWorker, enabledProviders) {
-    const { id: workerId, ownerIds } = authenticatedWorker ?? {};
-    if (!isAuthenticatedId(workerId) || !Array.isArray(ownerIds) || !ownerIds.every(isAuthenticatedId)) {
+    if (!isScopedWorker(authenticatedWorker)) {
       return json(401, { status: "unauthorized" });
     }
+    const { id: workerId, ownerIds } = authenticatedWorker;
     if (!Array.isArray(enabledProviders) || !enabledProviders.every(modelForProvider)) {
       return json(400, { status: "invalid_arguments" });
     }

@@ -73,6 +73,24 @@ test("runs registration and Job insertion with SQLite's built-in clock", async (
   assert.ok(job.queued_at >= registration.registered_at && job.queued_at < registration.expires_at);
 });
 
+test("still decrypts the v1 question envelope used before result encryption was added", async () => {
+  const key = await importQuestionKey(randomKey());
+  const row = {
+    id: crypto.randomUUID(), owner_id: OWNER, ...GPT, web_search: 0, registered_at: REGISTERED_AT,
+  };
+  const encoder = new TextEncoder();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const additionalData = encoder.encode(JSON.stringify([
+    "crosscheck.question-registration", "v1", row.id, row.owner_id, row.provider, row.model,
+    row.reasoning_effort, row.web_search, row.registered_at,
+  ]));
+  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData, tagLength: 128 },
+    key, encoder.encode(QUESTION));
+  const base64 = (bytes) => btoa(String.fromCharCode(...bytes));
+  row.question_ciphertext = JSON.stringify(["v1", base64(iv), base64(new Uint8Array(ciphertext))]);
+  assert.equal(await openQuestion(key, row), QUESTION);
+});
+
 test("registration rejects unknown fields, blank text, malformed Unicode and invalid Provider settings", async (t) => {
   const f = fixture(t);
   const invalid = [

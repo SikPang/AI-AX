@@ -1,9 +1,11 @@
 const MODELS = new Map([["gpt", "gpt-6.1-sol"], ["claude", "claude-sonnet-5-5"]]);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const encoder = new TextEncoder();
 
 export const DB_NOW_MS = "CAST(round(unixepoch('subsec') * 1000) AS INTEGER)";
 export const PICKUP_MS = 12_000;
 export const EXECUTION_AND_RETURN_MS = 90_000 + 15_000;
+export const MAX_RESULT_BYTES = 120 * 1024;
 
 export function modelForProvider(provider) {
   return MODELS.get(provider);
@@ -12,6 +14,14 @@ export function modelForProvider(provider) {
 export function isAuthenticatedId(value) {
   return typeof value === "string" && value.length > 0 && value === value.trim() &&
     !/[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(value);
+}
+
+export function isScopedWorker(worker) {
+  return isAuthenticatedId(worker?.id) && Array.isArray(worker.ownerIds) && worker.ownerIds.every(isAuthenticatedId);
+}
+
+export function isWireUuid(value) {
+  return typeof value === "string" && value.length === 36 && UUID.test(value);
 }
 
 export function validText(value, maxBytes) {

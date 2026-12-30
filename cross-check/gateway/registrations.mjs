@@ -1,9 +1,8 @@
 import {
-  DB_NOW_MS, EXECUTION_AND_RETURN_MS, PICKUP_MS, isAuthenticatedId, modelForProvider, validText,
+  DB_NOW_MS, EXECUTION_AND_RETURN_MS, PICKUP_MS, isAuthenticatedId, isWireUuid, modelForProvider, validText,
 } from "./contracts.mjs";
 import { MAX_QUESTION_BYTES, importQuestionKey, openQuestion, sealQuestion } from "./question-cipher.mjs";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 const OPTION_FIELDS = ["provider", "model", "reasoning_effort", "web_search"];
 const REGISTRATION_FIELDS = ["question", ...OPTION_FIELDS];
@@ -114,7 +113,7 @@ export function createRegistrationService({ db, questionEncryptionKey }) {
     const {
       test_question_id: id, question, context, initial_answer, provider, model, reasoning_effort, web_search,
     } = input;
-    if (typeof id !== "string" || id.length !== 36 || !UUID.test(id) ||
+    if (!isWireUuid(id) ||
         !Object.keys(input).every((field) => CROSSCHECK_FIELDS.includes(field)) ||
         !CROSSCHECK_FIELDS.every((field) => Object.hasOwn(input, field)) ||
         context !== "" || typeof web_search !== "boolean" ||
