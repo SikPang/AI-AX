@@ -1,8 +1,6 @@
 import { validResult } from "./completion-contract.mjs";
-import { DB_NOW_MS, isAuthenticatedId, isWireUuid } from "./contracts.mjs";
+import { DB_NOW_MS, VISIBLE_JOB, isAuthenticatedId, isWireUuid } from "./contracts.mjs";
 import { importResultKey, openResult } from "./result-cipher.mjs";
-
-const METADATA_TTL_MS = 24 * 60 * 60 * 1000;
 
 // Finished jobs use the schema's retention deadline. For an overdue queued or
 // claimed job, hide its metadata 24 hours after its deadline even before cleanup.
@@ -20,10 +18,7 @@ const FIND_OWNED_JOB = `
       ON r.id = j.registration_id AND r.owner_id = j.owner_id AND r.provider = j.provider
     LEFT JOIN job_results AS saved ON saved.job_id = j.id AND saved.claim_id = j.claim_id
     CROSS JOIN clock
-    WHERE r.id = ?1 AND r.owner_id = ?2 AND clock.now_ms < coalesce(
-        j.metadata_expires_at,
-        CASE j.state WHEN 'queued' THEN j.claim_by WHEN 'claimed' THEN j.deadline_at END + ?4
-    )`;
+    WHERE r.id = ?1 AND r.owner_id = ?2 AND ${VISIBLE_JOB}`;
 
 const utc = (milliseconds) => new Date(milliseconds).toISOString();
 
@@ -72,7 +67,7 @@ export function createResultService({ db, resultEncryptionKey }) {
     }
     const registrationId = args.test_question_id;
     const findOwnedJob = (includeCiphertext) => db.prepare(FIND_OWNED_JOB).bind(
-      registrationId, authenticatedUserId, Number(includeCiphertext), METADATA_TTL_MS,
+      registrationId, authenticatedUserId, Number(includeCiphertext),
     ).first();
 
     try {

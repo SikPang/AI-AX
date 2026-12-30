@@ -1,5 +1,5 @@
 import {
-  DB_NOW_MS, EXECUTION_AND_RETURN_MS, MAX_DRAFT_BYTES, PICKUP_MS, REASONING_EFFORTS,
+  DB_NOW_MS, EXECUTION_AND_RETURN_MS, MAX_DRAFT_BYTES, PICKUP_MS, REASONING_EFFORTS, VISIBLE_JOB,
   isAuthenticatedId, isWireUuid, modelForProvider, validText,
 } from "./contracts.mjs";
 import { MAX_QUESTION_BYTES, importQuestionKey, openQuestion, sealQuestion } from "./question-cipher.mjs";
@@ -10,11 +10,12 @@ const CROSSCHECK_FIELDS = ["test_question_id", "question", "context", "initial_a
 const MAX_PENDING = 4;
 
 const FIND_REGISTRATION = `
+    WITH clock(now_ms) AS (SELECT ${DB_NOW_MS})
     SELECT r.id, r.owner_id, r.question_ciphertext, r.provider, r.model,
            r.reasoning_effort, r.web_search, r.registered_at, r.expires_at,
-           j.id AS job_id, ${DB_NOW_MS} AS observed_at
-    FROM question_registrations AS r
-    LEFT JOIN jobs AS j ON j.registration_id = r.id
+           j.id AS job_id, clock.now_ms AS observed_at
+    FROM question_registrations AS r CROSS JOIN clock
+    LEFT JOIN jobs AS j ON j.registration_id = r.id AND ${VISIBLE_JOB}
     WHERE r.id = ? AND r.owner_id = ?`;
 
 // The INSERT consumes the registration through jobs.registration_id. Keep the

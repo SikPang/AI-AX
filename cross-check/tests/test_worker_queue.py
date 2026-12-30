@@ -1,5 +1,7 @@
 import asyncio
 import json
+import signal
+import sys
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
@@ -10,7 +12,7 @@ from pydantic import ValidationError
 
 from app.application.orchestrator import Orchestrator
 from app.application.ports import QueueError
-from app.domain.enums import Provider, ProviderErrorCode
+from app.domain.enums import JobState, Provider, ProviderErrorCode
 from app.domain.models import (
     JobCompletion,
     ProviderOptions,
@@ -25,6 +27,7 @@ from app.infrastructure.queue import (
     SitesOriginError,
     serialize_sites_result,
 )
+from app.providers import claude
 from app.worker import worker as worker_module
 from app.worker.worker import Worker
 
@@ -50,13 +53,13 @@ def claim_payload(**changes):
     } | changes
 
 
-def make_queue(client, *, site_url=ORIGIN):
+def make_queue(client, *, site_url=ORIGIN, provider=Provider.GPT):
     return QueueClient(
         client,
         site_url,
         "test-sites-token",
         "0" * 64,
-        {Provider.GPT},
+        {provider},
         trusted_host=HOST,
     )
 
@@ -79,6 +82,14 @@ class ProviderStub:
         )
 
 
+def status_response(request, state=JobState.CLAIMED):
+    assert request.method == "POST"
+    assert request.headers["X-CrossCheck-Worker-Token"] == "0" * 64
+    payload = json.loads(request.content)
+    assert set(payload) == {"job_id"}
+    return httpx.Response(200, json={**payload, "state": state})
+
+
 def make_worker(client, provider):
     return Worker(make_queue(client), Orchestrator({Provider.GPT: provider}))
 
@@ -95,7 +106,13 @@ def clock(monkeypatch):
     monkeypatch.setattr(sites_queue, "perf_counter", lambda: state.now)
     monkeypatch.setattr(worker_module, "perf_counter", lambda: state.now)
     monkeypatch.setattr(sites_queue, "asyncio", fake_asyncio)
-    monkeypatch.setattr(worker_module, "asyncio", fake_asyncio)
+    worker_asyncio = SimpleNamespace(
+        sleep=sleep,
+        wait=asyncio.wait,
+        TaskGroup=asyncio.TaskGroup,
+        FIRST_COMPLETED=asyncio.FIRST_COMPLETED,
+    )
+    monkeypatch.setattr(worker_module, "asyncio", worker_asyncio)
     return state
 
 
@@ -131,6 +148,8 @@ async def test_claim_and_completion_response_loss_keep_at_most_one_inference(clo
     stored = {}
 
     def server(request):
+        if request.url.path == "/worker/status":
+            return status_response(request)
         assert request.url.host == HOST
         assert request.headers["X-CrossCheck-GPT-Enabled"] == "1"
         if request.url.path == "/worker/claim":
@@ -185,6 +204,8 @@ async def test_job_receipt_failure_does_not_stop_next_job(clock, status):
     submitted = []
 
     def server(request):
+        if request.url.path == "/worker/status":
+            return status_response(request)
         if request.url.path == "/worker/claim":
             return (
                 httpx.Response(200, json=jobs.pop(0)) if jobs else httpx.Response(403)
@@ -216,6 +237,8 @@ async def test_provider_failure_reports_status_and_auth_failure_stops(clock, sto
     statuses = []
 
     def server(request):
+        if request.url.path == "/worker/status":
+            return status_response(request)
         if request.url.path == "/worker/claim":
             claims.append(request.url.path)
             if len(claims) == 1:
@@ -367,6 +390,8 @@ async def test_worker_cancellation_reaps_active_provider_without_result():
 
     def server(request):
         paths.append(request.url.path)
+        if request.url.path == "/worker/status":
+            return status_response(request)
         assert request.url.path == "/worker/claim"
         return httpx.Response(200, json=claim_payload())
 
@@ -377,7 +402,7 @@ async def test_worker_cancellation_reaps_active_provider_without_result():
         with pytest.raises(asyncio.CancelledError):
             await task
     assert cleaned.is_set() and client.is_closed
-    assert paths == ["/worker/claim"]
+    assert paths == ["/worker/claim", "/worker/status"]
 
 
 @pytest.mark.asyncio
@@ -486,9 +511,12 @@ async def test_claim_rejects_echo_then_polls_other_work(clock):
     )
     provider = ProviderStub()
 
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda _: next(responses))
-    ) as client:
+    def server(request):
+        if request.url.path == "/worker/status":
+            return status_response(request)
+        return next(responses)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
         with pytest.raises(QueueError, match="access_rejected"):
             await make_worker(client, provider).run()
     [job] = provider.jobs
@@ -625,3 +653,229 @@ def test_completion_model_rejects_elapsed_time_rejected_by_poc(receipt):
     assert JobCompletion.model_validate({**dict(receipt), "worker_elapsed_ms": 150_000})
     with pytest.raises(ValidationError, match="worker_elapsed_ms"):
         JobCompletion.model_validate({**dict(receipt), "worker_elapsed_ms": 150_001})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "error"),
+    [
+        (JobState.CANCELLED, "job_cancelled"),
+        (JobState.TIMED_OUT, "job_timed_out"),
+        (JobState.COMPLETED, "job_completed"),
+    ],
+)
+async def test_worker_does_not_start_inference_for_a_terminal_claim(state, error):
+    provider = ProviderStub()
+
+    def server(request):
+        if request.url.path == "/worker/claim":
+            return httpx.Response(200, json=claim_payload())
+        assert request.url.path == "/worker/status"
+        return status_response(request, state)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
+        queue = make_queue(client)
+        job = await queue.claim()
+        with pytest.raises(QueueError, match=error) as failure:
+            await make_worker(client, provider).process_job(job)
+    assert failure.value.job_scoped
+    assert provider.jobs == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "changes", "error", "job_scoped"),
+    [
+        (200, {"state": "queued"}, "invalid_job_status", True),
+        (200, {"job_id": "incorrect"}, "invalid_job_status", True),
+        (200, {"owner_id": "unexpected"}, "invalid_job_status", True),
+        (404, {}, "job_not_found", True),
+        (403, {}, "access_rejected", False),
+        (302, {}, "access_rejected", False),
+        (503, {}, "http_503", False),
+    ],
+)
+async def test_job_status_response_is_strict(code, changes, error, job_scoped):
+    def server(request):
+        assert request.url.path == "/worker/status"
+        response = status_response(request)
+        return httpx.Response(code, json=json.loads(response.content) | changes)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
+        with pytest.raises(QueueError, match=error) as failure:
+            await make_queue(client).get_status(uuid4(), 1)
+    assert failure.value.job_scoped is job_scoped
+    assert failure.value.retryable is (code == 503)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response_code", "state", "error"),
+    [(200, JobState.CANCELLED, "job_cancelled"), (403, None, "access_rejected")],
+)
+async def test_worker_cancels_provider_after_status_change(
+    monkeypatch, response_code, state, error
+):
+    monkeypatch.setattr(worker_module, "_STATUS_POLL_SECONDS", 0.01)
+    entered = asyncio.Event()
+    cleaning = asyncio.Event()
+    can_exit = asyncio.Event()
+    checks = 0
+
+    class ProviderStall:
+        async def execute(self, job):
+            entered.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cleaning.set()
+                await can_exit.wait()
+
+    async def server(request):
+        nonlocal checks
+        if request.url.path == "/worker/claim":
+            return httpx.Response(200, json=claim_payload())
+        assert request.url.path == "/worker/status"
+        checks += 1
+        if checks == 1:
+            return status_response(request)
+        await entered.wait()
+        if checks == 2:
+            return httpx.Response(503)
+        if response_code == 403:
+            return httpx.Response(403)
+        return status_response(request, state)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
+        queue = make_queue(client)
+        job = await queue.claim()
+        task = asyncio.create_task(
+            make_worker(client, ProviderStall()).process_job(job)
+        )
+        try:
+            await asyncio.wait_for(cleaning.wait(), 2)
+            assert not task.done()
+        finally:
+            can_exit.set()
+        with pytest.raises(QueueError, match=error):
+            await asyncio.wait_for(task, 2)
+    assert checks == 3
+
+
+@pytest.mark.asyncio
+async def test_finishing_execution_cancels_pending_status_io(monkeypatch):
+    monkeypatch.setattr(worker_module, "_STATUS_POLL_SECONDS", 0.01)
+    polling = asyncio.Event()
+    closed = asyncio.Event()
+    submitted = []
+    checks = 0
+
+    class ProviderWait(ProviderStub):
+        async def execute(self, job):
+            await polling.wait()
+            return await super().execute(job)
+
+    class PendingBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            polling.set()
+            await asyncio.Future()
+            yield b""
+
+        async def aclose(self):
+            closed.set()
+
+    def server(request):
+        nonlocal checks
+        if request.url.path == "/worker/claim":
+            return httpx.Response(200, json=claim_payload())
+        if request.url.path == "/worker/status":
+            checks += 1
+            if checks == 1:
+                return status_response(request)
+            return httpx.Response(200, stream=PendingBody(), headers=JSON_HEADERS)
+        assert request.url.path == "/worker/complete"
+        assert closed.is_set()
+        submitted.append(request.content)
+        return httpx.Response(200, json={"status": "completed"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
+        job = await make_queue(client).claim()
+        await asyncio.wait_for(make_worker(client, ProviderWait()).process_job(job), 2)
+    assert len(submitted) == 1
+
+
+@pytest.mark.asyncio
+async def test_remote_cancellation_reaps_a_real_local_claude_subprocess(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(worker_module, "_STATUS_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(
+        claude,
+        "_RUNTIME_COMMAND",
+        (sys.executable, "-I", "-c", "import time; time.sleep(10)"),
+    )
+    real_spawn = asyncio.create_subprocess_exec
+    spawned = asyncio.Event()
+    processes = []
+    checks = 0
+
+    async def capture_spawn(*args, **kwargs):
+        process = await real_spawn(*args, **kwargs)
+        processes.append(process)
+        spawned.set()
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", capture_spawn)
+    claim = claim_payload()
+    claim["input"].update(provider="claude", model="claude-sonnet-5-5")
+
+    async def server(request):
+        nonlocal checks
+        if request.url.path == "/worker/claim":
+            return httpx.Response(200, json=claim)
+        assert request.url.path == "/worker/status"
+        checks += 1
+        if checks == 1:
+            return status_response(request)
+        await spawned.wait()
+        return status_response(request, JobState.CANCELLED)
+
+    provider = claude.ClaudeProvider(tmp_path, usage_credits_disabled=True)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
+        queue = make_queue(client, provider=Provider.CLAUDE)
+        worker = Worker(queue, Orchestrator({Provider.CLAUDE: provider}))
+        job = await queue.claim()
+        with pytest.raises(QueueError, match="job_cancelled"):
+            await asyncio.wait_for(worker.process_job(job), 2)
+
+    [process] = processes
+    assert process.returncode == -signal.SIGKILL
+    assert process.stdout.at_eof()
+
+
+@pytest.mark.asyncio
+async def test_status_preflight_retries_a_temporary_error_within_original_budget(clock):
+    checks = 0
+    provider = ProviderStub()
+
+    def server(request):
+        nonlocal checks
+        if request.url.path == "/worker/claim":
+            return httpx.Response(200, json=claim_payload())
+        if request.url.path == "/worker/status":
+            checks += 1
+            clock.now += 1
+            if checks == 1:
+                return httpx.Response(503)
+            return status_response(request)
+        assert request.url.path == "/worker/complete"
+        return httpx.Response(200, json={"status": "completed"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
+        job = await make_queue(client).claim()
+        await make_worker(client, provider).process_job(job)
+
+    [executed] = provider.jobs
+    assert checks == 2
+    assert clock.sleeps == [0.5]
+    assert executed.timeout_seconds == 81.5

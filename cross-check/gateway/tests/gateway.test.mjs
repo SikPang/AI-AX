@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { cleanupExpiredData } from "../cleanup.mjs";
+import { METADATA_TTL_MS } from "../contracts.mjs";
 import gatewayWithoutIdentity, { createGateway } from "../index.mjs";
 import { CLAUDE, GPT, receiptFor, successResult } from "./completion-fixture.mjs";
 import { createTestDatabase, randomKey } from "./database-fixture.mjs";
@@ -10,6 +12,8 @@ const OTHER = "owner-2";
 const QUESTION = "정식 Gateway 통합 테스트 질문 🧪";
 const DRAFT = "A가 제공한 최초 답변";
 const REGISTRATION = "/owner/test-questions";
+const CANCEL = "/owner/jobs/cancel";
+const STATUS = "/worker/status";
 const CLAIM = "/worker/claim";
 const COMPLETE = "/worker/complete";
 const MODERN_HEADERS = { "mcp-protocol-version": "2026-07-28" };
@@ -372,4 +376,253 @@ test("expired pickup and execution budgets surface the result service's terminal
     permitRead.resolve();
     assert.equal((await response).structuredContent.status, expected);
   }
+});
+
+function cancel(f, id, options) {
+  return f.send(CANCEL, { test_question_id: id }, {
+    headers: { "x-crosscheck-registration-token": f.registerToken },
+    ...options,
+  });
+}
+
+function storedJob(f, registrationId) {
+  return f.sql.prepare("SELECT * FROM jobs WHERE registration_id = ?").get(registrationId);
+}
+
+async function enqueue(f, id) {
+  const controller = new AbortController();
+  const reading = nextJobRead(f);
+  const pending = f.call("crosscheck", input(id), { owner: OWNER, signal: controller.signal });
+  await reading;
+  controller.abort();
+  assert.equal((await pending).structuredContent.status, "request_closed");
+  return storedJob(f, id);
+}
+
+test("only the owner can explicitly cancel and only the claiming Worker can read the status", TIME_LIMIT, async (t) => {
+  const f = fixture(t);
+  const id = await f.register();
+  const job = await enqueue(f, id);
+  const get = (path, index) => f.worker(path, { job_id: job.id }, { index });
+  await status(await f.send(CANCEL, { test_question_id: id }, {
+    headers: { "x-crosscheck-worker-token": f.workers[0].token, "oai-authenticated-user-id": OWNER },
+  }), 401, "unauthorized");
+  await status(await cancel(f, id, { bindings: { ...f.env, CROSSCHECK_REGISTRATION_OWNER_ID: OTHER } }),
+    404, "job_not_found");
+  await status(await f.send(CANCEL, { test_question_id: id, owner_id: OWNER }, {
+    headers: { "x-crosscheck-registration-token": f.registerToken },
+  }), 400, "invalid_arguments");
+  await status(await f.send(STATUS, { job_id: job.id }, {
+    headers: { "x-crosscheck-registration-token": f.registerToken },
+  }), 401, "unauthorized");
+  await status(await get(STATUS), 404, "job_not_found");
+  await status(await f.worker(STATUS, { job_id: "invalid" }), 400, "invalid_arguments");
+
+  const claim = await (await f.worker(CLAIM, {})).json();
+  assert.equal(claim.job_id, job.id);
+  await status(await get(STATUS, 1), 404, "job_not_found");
+  await status(await get(STATUS, 2), 404, "job_not_found");
+  const narrowed = [{ ...f.workers[0], ownerIds: [OTHER] }];
+  await status(await f.send(STATUS, { job_id: job.id }, {
+    headers: { "x-crosscheck-worker-token": f.workers[0].token, "x-owner-id": OWNER },
+    bindings: { ...f.env, CROSSCHECK_WORKER_CREDENTIALS: JSON.stringify(narrowed) },
+  }), 404, "job_not_found");
+  await status(await get(STATUS), 200, { job_id: job.id, state: "claimed" });
+  await status(await cancel(f, id), 200, { job_id: job.id, state: "cancelled" });
+  f.clock.now += 500;
+  await status(await cancel(f, id), 200, { job_id: job.id, state: "cancelled" });
+  assert.equal(storedJob(f, id).finished_at, job.queued_at);
+  await status(await get(STATUS), 200, { job_id: job.id, state: "cancelled" });
+  await status(await f.worker(COMPLETE, receiptFor(job.id)), 409, "result_rejected");
+  assert.equal((await f.worker(CLAIM, {})).status, 204);
+  assert.equal((await f.call("get_crosscheck_result", { test_question_id: id }, { owner: OWNER }))
+    .structuredContent.status, "request_closed");
+
+  const queuedId = await f.register();
+  const queued = await enqueue(f, queuedId);
+  assert.ok(f.sql.prepare("SELECT question_ciphertext FROM question_registrations WHERE id = ?").get(queuedId)
+    .question_ciphertext);
+  await status(await cancel(f, queuedId), 200, { job_id: queued.id, state: "cancelled" });
+  assert.equal(f.sql.prepare("SELECT question_ciphertext FROM question_registrations WHERE id = ?").get(queuedId)
+    .question_ciphertext, null);
+  await status(await f.worker(STATUS, { job_id: queued.id }), 404, "job_not_found");
+  assert.equal((await f.worker(CLAIM, {})).status, 204);
+});
+
+for (const completionFirst of [true, false]) {
+  test(`completion and cancel commit atomically when ${completionFirst ? "completion" : "cancel"} wins`,
+    TIME_LIMIT, async (t) => {
+      const f = fixture(t);
+      const id = await f.register();
+      const job = await enqueue(f, id);
+      assert.equal((await f.worker(CLAIM, {})).status, 200);
+      const receipt = receiptFor(job.id);
+      const blocked = Promise.withResolvers();
+      const reached = Promise.withResolvers();
+      t.after(blocked.resolve);
+      f.hooks.before = (statement) => {
+        if (!statement.includes(completionFirst ? "SET state = 'cancelled'" : "INSERT INTO job_results")) return;
+        reached.resolve();
+        return blocked.promise;
+      };
+      const delayed = completionFirst ? cancel(f, id) : f.worker(COMPLETE, receipt);
+      await reached.promise;
+      try {
+        if (completionFirst) await status(await f.worker(COMPLETE, receipt), 200, "completed");
+        else await status(await cancel(f, id), 200, { job_id: job.id, state: "cancelled" });
+      } finally {
+        blocked.resolve();
+      }
+      const saved = f.sql.prepare("SELECT * FROM job_results WHERE job_id = ?").get(job.id);
+      if (completionFirst) {
+        await status(await delayed, 200, { job_id: job.id, state: "completed" });
+        await status(await f.worker(COMPLETE, receipt), 200, "already_completed");
+        const replay = await f.call("get_crosscheck_result", { test_question_id: id }, { owner: OWNER });
+        assert.equal(replay.structuredContent.execution_id, receipt.execution_id);
+        assert.deepEqual(f.sql.prepare("SELECT * FROM job_results WHERE job_id = ?").get(job.id), saved);
+      } else {
+        await status(await delayed, 409, "result_rejected");
+        assert.equal(saved, undefined);
+        assert.equal(storedJob(f, id).state, "cancelled");
+      }
+    });
+}
+
+test("cleanup honors registration and pickup boundaries, then reaps overdue metadata at its original cutoff",
+  TIME_LIMIT, async (t) => {
+    const f = fixture(t);
+    const unused = await f.register();
+    const late = await f.register();
+    const registration = (id) => f.sql.prepare("SELECT * FROM question_registrations WHERE id = ?").get(id);
+    const originalExpiry = registration(late).expires_at;
+    f.clock.now = originalExpiry - 1;
+    const job = await enqueue(f, late);
+    await cleanupExpiredData(f.db);
+    assert.ok(registration(unused).question_ciphertext);
+    f.clock.now = originalExpiry;
+    await cleanupExpiredData(f.db);
+    assert.equal(registration(unused).question_ciphertext, null);
+    assert.ok(registration(late).question_ciphertext);
+    assert.equal(storedJob(f, late).state, "queued");
+
+    f.clock.now = job.claim_by;
+    await status(await cancel(f, late), 200, { job_id: job.id, state: "expired" });
+    await cleanupExpiredData(f.db);
+    assert.equal(registration(late).question_ciphertext, null);
+    assert.equal(storedJob(f, late).state, "expired");
+    assert.equal(storedJob(f, late).finished_at, job.claim_by);
+    assert.equal((await f.worker(CLAIM, {})).status, 204);
+    f.clock.now = job.claim_by + METADATA_TTL_MS - 1;
+    await cleanupExpiredData(f.db);
+    assert.equal(registration(unused), undefined);
+    const retained = storedJob(f, late);
+    await cleanupExpiredData(f.db);
+    assert.deepEqual(storedJob(f, late), retained);
+    assert.ok(registration(late));
+    f.clock.now += 1;
+    await cleanupExpiredData(f.db);
+    assert.equal(storedJob(f, late), undefined);
+    assert.equal(registration(late), undefined);
+    assert.deepEqual(f.sql.prepare("PRAGMA foreign_key_check").all(), []);
+  });
+
+test("cleanup uses the claimed Job deadline even when invoked long after timeout", TIME_LIMIT, async (t) => {
+  const f = fixture(t);
+  const id = await f.register();
+  const job = await enqueue(f, id);
+  assert.equal((await f.worker(CLAIM, {})).status, 200);
+  f.clock.now = job.deadline_at - 1;
+  await cleanupExpiredData(f.db);
+  await status(await f.worker(STATUS, { job_id: job.id }), 200, { job_id: job.id, state: "claimed" });
+
+  f.clock.now += 1;
+  await status(await f.worker(STATUS, { job_id: job.id }), 200, { job_id: job.id, state: "timed_out" });
+  await status(await cancel(f, id), 200, { job_id: job.id, state: "timed_out" });
+  assert.equal(storedJob(f, id).state, "claimed");
+  f.clock.now += METADATA_TTL_MS - 1;
+  await gatewayWithoutIdentity.scheduled({}, f.env);
+  assert.equal(storedJob(f, id).state, "timed_out");
+  assert.equal(storedJob(f, id).finished_at, job.deadline_at);
+  await status(await f.worker(COMPLETE, receiptFor(job.id)), 409, "result_rejected");
+  assert.equal((await f.worker(CLAIM, {})).status, 204);
+  f.clock.now += 1;
+  await status(await f.worker(STATUS, { job_id: job.id }), 404, "job_not_found");
+  await cleanupExpiredData(f.db);
+  assert.equal(storedJob(f, id), undefined);
+  await cleanupExpiredData(f.db);
+  assert.deepEqual(f.sql.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
+test("cleanup erases completed payloads at ten minutes and cascades receipts at twenty-four hours",
+  TIME_LIMIT, async (t) => {
+    const f = fixture(t);
+    const id = await f.register();
+    const job = await enqueue(f, id);
+    assert.equal((await f.worker(CLAIM, {})).status, 200);
+    const receipt = receiptFor(job.id);
+    await status(await f.worker(COMPLETE, receipt), 200, "completed");
+    const saved = () => f.sql.prepare("SELECT * FROM job_results WHERE job_id = ?").get(job.id);
+    const original = saved();
+    f.clock.now = original.result_expires_at - 1;
+    await cleanupExpiredData(f.db);
+    assert.deepEqual(saved(), original);
+    f.clock.now += 1;
+    await cleanupExpiredData(f.db);
+    assert.deepEqual({ ...saved() }, { ...original, result_ciphertext: null });
+    assert.equal(storedJob(f, id).state, "completed");
+    await status(await f.worker(COMPLETE, receipt), 200, "already_completed");
+    assert.equal((await f.call("get_crosscheck_result", { test_question_id: id }, { owner: OWNER }))
+      .structuredContent.status, "result_expired");
+
+    f.clock.now = original.committed_at + METADATA_TTL_MS;
+    await status(await f.worker(COMPLETE, receipt), 409, "result_rejected");
+    await status(await cancel(f, id), 404, "job_not_found");
+    const retry = await f.call("crosscheck", input(id), { owner: OWNER });
+    assert.equal(retry.structuredContent.status, "test_question_expired");
+    assert.ok(saved());
+    await cleanupExpiredData(f.db);
+    assert.equal(saved(), undefined);
+    assert.equal(storedJob(f, id), undefined);
+    await cleanupExpiredData(f.db);
+    assert.deepEqual(f.sql.prepare("PRAGMA foreign_key_check").all(), []);
+  });
+
+test("a cancel committed during claim handoff prevents the question from reaching the Worker", TIME_LIMIT, async (t) => {
+  const f = fixture(t);
+  const id = await f.register();
+  const job = await enqueue(f, id);
+  const reached = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(release.resolve);
+  f.hooks.before = (statement) => {
+    if (!statement.includes("SELECT r.id, r.owner_id, r.provider")) return;
+    reached.resolve();
+    return release.promise;
+  };
+  const claim = f.worker(CLAIM, {});
+  await reached.promise;
+  try {
+    await status(await cancel(f, id), 200, { job_id: job.id, state: "cancelled" });
+  } finally {
+    release.resolve();
+  }
+  const response = await claim;
+  assert.equal(response.status, 204);
+  assert.equal(await response.text(), "");
+  assert.equal(f.sql.prepare("SELECT question_ciphertext FROM question_registrations WHERE id = ?").get(id)
+    .question_ciphertext, null);
+  assert.equal((await f.worker(CLAIM, {})).status, 204);
+});
+
+test("a first cleanup after the retention cutoff deletes overdue Jobs in the same run", TIME_LIMIT, async (t) => {
+  const f = fixture(t);
+  const id = await f.register();
+  const job = await enqueue(f, id);
+  f.clock.now = job.claim_by + METADATA_TTL_MS;
+  await status(await cancel(f, id), 404, "job_not_found");
+  assert.equal(storedJob(f, id).state, "queued");
+  await cleanupExpiredData(f.db);
+  assert.equal(storedJob(f, id), undefined);
+  assert.equal((await f.worker(CLAIM, {})).status, 204);
+  assert.deepEqual(f.sql.prepare("PRAGMA foreign_key_check").all(), []);
 });

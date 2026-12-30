@@ -1,25 +1,30 @@
 import { authenticateChat, authenticateRegistration, authenticateWorker } from "./authentication.mjs";
 import { createClaimService } from "./claims.mjs";
+import { cleanupExpiredData } from "./cleanup.mjs";
 import { createCompletionService } from "./completions.mjs";
 import { PROVIDERS } from "./contracts.mjs";
 import { emptyResponse, isObject, jsonResponse, readJson } from "./http.mjs";
+import { cancelOwnedJob, readWorkerJob } from "./job-state.mjs";
 import { handleMcp } from "./mcp.mjs";
 import { createRegistrationService } from "./registrations.mjs";
 import { createResultService } from "./results.mjs";
 import { MAX_WAIT_MS, runToolCall } from "./wait-for-result.mjs";
 
 const REGISTRATION_PATH = "/owner/test-questions";
+const CANCEL_PATH = "/owner/jobs/cancel";
+const STATUS_PATH = "/worker/status";
 const CLAIM_PATH = "/worker/claim";
 const COMPLETION_PATH = "/worker/complete";
 const MCP_PATH = "/mcp";
-const POST_ROUTES = new Set([REGISTRATION_PATH, CLAIM_PATH, COMPLETION_PATH, MCP_PATH]);
+const POST_ROUTES = new Set([REGISTRATION_PATH, CANCEL_PATH, CLAIM_PATH, COMPLETION_PATH, STATUS_PATH, MCP_PATH]);
 
-async function handleRegistration(request, env, services) {
+async function handleOwner(path, request, env, services) {
   const owner = await authenticateRegistration(request, env);
   if (owner === null) return jsonResponse(401, { status: "unauthorized" });
 
-  const { body, error } = await readJson(request, 64 * 1024);
+  const { body, error } = await readJson(request, path === REGISTRATION_PATH ? 64 * 1024 : 4096);
   if (error) return jsonResponse(error, { status: "invalid_arguments" });
+  if (path === CANCEL_PATH) return cancelOwnedJob(services.db, owner, body);
   const result = await createRegistrationService(services).registerQuestion(owner, body);
   const status = result.status === "registered" ? 201 : result.status === "queue_unavailable" ? 503 : 400;
   return jsonResponse(status, result);
@@ -31,8 +36,10 @@ async function handleWorker(path, request, env, services) {
   if (path === COMPLETION_PATH) return createCompletionService(services).completeJob(worker, request);
 
   const { body, error } = await readJson(request, 4096);
-  if (error || !isObject(body) || Object.keys(body).length !== 0) {
-    return jsonResponse(error ?? 400, { status: "invalid_arguments" });
+  if (error) return jsonResponse(error, { status: "invalid_arguments" });
+  if (path === STATUS_PATH) return readWorkerJob(services.db, worker, body);
+  if (!isObject(body) || Object.keys(body).length !== 0) {
+    return jsonResponse(400, { status: "invalid_arguments" });
   }
   const enabled = PROVIDERS.filter((provider) => request.headers.get(`x-crosscheck-${provider}-enabled`) === "1");
   return createClaimService(services).claimJob(worker, enabled);
@@ -48,6 +55,10 @@ export function createGateway({
   const origins = new Set(allowedMcpOrigins);
 
   return {
+    async scheduled(_event, env) {
+      await cleanupExpiredData(env.DB);
+    },
+
     async fetch(request, env = {}) {
       const { pathname } = new URL(request.url);
       if (!POST_ROUTES.has(pathname)) return emptyResponse(404);
@@ -62,7 +73,9 @@ export function createGateway({
         questionEncryptionKey: env.CROSSCHECK_QUESTION_ENCRYPTION_KEY,
         resultEncryptionKey: env.CROSSCHECK_RESULT_ENCRYPTION_KEY,
       };
-      if (pathname === REGISTRATION_PATH) return handleRegistration(request, env, services);
+      if (pathname === REGISTRATION_PATH || pathname === CANCEL_PATH) {
+        return handleOwner(pathname, request, env, services);
+      }
       if (pathname !== MCP_PATH) return handleWorker(pathname, request, env, services);
       return handleMcp(request, origins, (name, args) => runToolCall({
         name,

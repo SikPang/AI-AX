@@ -1,18 +1,20 @@
 import { matchesRegisteredOptions, readCompletion } from "./completion-contract.mjs";
-import { DB_NOW_MS, isScopedWorker } from "./contracts.mjs";
+import { DB_NOW_MS, VISIBLE_JOB, isScopedWorker } from "./contracts.mjs";
+import { OWNED_CLAIM, workerJobBinding } from "./job-state.mjs";
 import { importResultKey, sealResult } from "./result-cipher.mjs";
 
 const NO_STORE = { "cache-control": "no-store" };
-const OWNED_JOB = "j.id = ?1 AND j.claim_worker_id = ?2 AND j.owner_id IN (SELECT value FROM json_each(?3))";
 
 const FIND_COMPLETION = `
-    SELECT j.state, j.claim_id, j.claimed_at, j.deadline_at, ${DB_NOW_MS} AS observed_at,
+    WITH clock(now_ms) AS (SELECT ${DB_NOW_MS})
+    SELECT j.state, j.claim_id, j.claimed_at, j.deadline_at, clock.now_ms AS observed_at,
            r.provider, r.model, r.reasoning_effort, r.web_search, saved.execution_id
     FROM jobs AS j
     JOIN question_registrations AS r
       ON r.id = j.registration_id AND r.owner_id = j.owner_id AND r.provider = j.provider
     LEFT JOIN job_results AS saved ON saved.job_id = j.id AND saved.claim_id = j.claim_id
-    WHERE ${OWNED_JOB}`;
+    CROSS JOIN clock
+    WHERE ${OWNED_CLAIM} AND ${VISIBLE_JOB}`;
 
 // The trigger commits the result and completed state together. Resolve a racing
 // submission by reading its receipt after this guarded INSERT returns no row.
@@ -24,7 +26,7 @@ const INSERT_RESULT = `
     )
     SELECT j.id, j.claim_id, ?5, ?6, ?7, clock.now_ms, ?8, ?9, ?10
     FROM jobs AS j CROSS JOIN clock
-    WHERE ${OWNED_JOB} AND j.claim_id = ?4 AND j.state = 'claimed'
+    WHERE ${OWNED_CLAIM} AND j.claim_id = ?4 AND j.state = 'claimed'
       AND j.claimed_at <= clock.now_ms AND clock.now_ms < j.deadline_at
       AND NOT EXISTS (SELECT 1 FROM job_results WHERE job_id = j.id OR execution_id = ?5)
     RETURNING execution_id`;
@@ -49,8 +51,7 @@ export function createCompletionService({ db, resultEncryptionKey, questionEncry
 
   async function completeJob(authenticatedWorker, request) {
     if (!isScopedWorker(authenticatedWorker)) return json(401, "unauthorized");
-    const { id: workerId, ownerIds } = authenticatedWorker;
-    if (!ownerIds.length) return json(409, "result_rejected");
+    if (!authenticatedWorker.ownerIds.length) return json(409, "result_rejected");
 
     try {
       const { receipt, resultBytes, error } = await readCompletion(request);
@@ -58,7 +59,7 @@ export function createCompletionService({ db, resultEncryptionKey, questionEncry
       if (error) return json(error, "invalid_result");
 
       const { job_id, execution_id, result, worker_started_at, worker_finished_at, worker_elapsed_ms } = receipt;
-      const binding = [job_id, workerId, JSON.stringify(ownerIds)];
+      const binding = workerJobBinding(job_id, authenticatedWorker);
       const job = await db.prepare(FIND_COMPLETION).bind(...binding).first();
       if (!job?.claim_id) return json(409, "result_rejected");
       if (!matchesRegisteredOptions(result, job)) return json(400, "invalid_result");

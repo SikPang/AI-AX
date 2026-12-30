@@ -25,6 +25,7 @@ export function createTestDatabase(t, { fixedClock = true } = {}) {
   const db = {
     prepare: (statement) => {
       const bind = (...args) => ({
+        statement, args,
         first: async () => {
           calls.push({ statement, args });
           await hooks.before(statement);
@@ -33,6 +34,21 @@ export function createTestDatabase(t, { fixedClock = true } = {}) {
         },
       });
       return { ...bind(), bind };
+    },
+    batch: async (queries) => {
+      for (const { statement, args } of queries) {
+        calls.push({ statement, args });
+        await hooks.before(statement);
+      }
+      sql.exec("BEGIN");
+      try {
+        const results = queries.map(({ statement, args }) => ({ results: sql.prepare(statement).all(...args) }));
+        sql.exec("COMMIT");
+        return results;
+      } catch (error) {
+        sql.exec("ROLLBACK");
+        throw error;
+      }
     },
   };
   return { db, sql, clock, calls, hooks };

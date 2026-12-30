@@ -2,11 +2,11 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 from time import perf_counter
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from app.application.orchestrator import Orchestrator
 from app.application.ports import QueueError, QueuePort
-from app.domain.enums import ProviderErrorCode
+from app.domain.enums import JobState, ProviderErrorCode
 from app.domain.models import (
     ClaimedJob,
     JobCompletion,
@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 _PROVIDER_BUDGET = 90.0
 _RESULT_RESERVE = 15.0
 _DEADLINE_MARGIN = 1.0
+_STATUS_POLL_SECONDS = 2.0
 
 
 class Worker:
@@ -33,7 +34,18 @@ class Worker:
         if remaining <= 0:
             raise QueueError("job_timeout", job_scoped=True)
 
-        budget = min(_PROVIDER_BUDGET, remaining - _RESULT_RESERVE)
+        # Confirm the claim before starting a new Provider request. A delayed
+        # preflight uses the same claim budget as inference and delivery.
+        if remaining > _RESULT_RESERVE:
+            start_by = deadline - _RESULT_RESERVE
+            try:
+                await self._check_claim(claimed.job_id, start_by)
+            except QueueError as error:
+                if not error.retryable:
+                    raise
+                await asyncio.sleep(max(0, min(0.5, start_by - perf_counter())))
+                await self._check_claim(claimed.job_id, start_by)
+        budget = min(_PROVIDER_BUDGET, deadline - perf_counter() - _RESULT_RESERVE)
         if budget <= 0:
             result = ProviderResult(
                 outcome=ProviderErrorCode.TIMEOUT,
@@ -43,14 +55,15 @@ class Worker:
                 duration_seconds=perf_counter() - started,
             )
         else:
-            result = await self._orchestrator.execute(
+            result = await self._execute_with_status(
                 VerifiedJobInput(
                     job_id=claimed.job_id,
                     question=claimed.question,
                     context=claimed.context,
                     options=claimed.options,
                     timeout_seconds=budget,
-                )
+                ),
+                deadline,
             )
 
         requires_stop = result.error_code in (
@@ -68,6 +81,52 @@ class Worker:
 
         if requires_stop:
             raise QueueError("provider_access_blocked")
+
+    async def _check_claim(self, job_id: UUID, deadline: float) -> None:
+        remaining = deadline - perf_counter()
+        if remaining <= 0:
+            raise QueueError("job_timeout", job_scoped=True)
+        state = await self._queue.get_status(job_id, remaining)
+        if state != JobState.CLAIMED:
+            raise QueueError(f"job_{state.value}", job_scoped=True)
+
+    async def _watch_claim(
+        self, job_id: UUID, deadline: float, execution: asyncio.Task[ProviderResult]
+    ) -> QueueError | None:
+        while True:
+            done, _ = await asyncio.wait(
+                {execution},
+                timeout=max(0, min(_STATUS_POLL_SECONDS, deadline - perf_counter())),
+            )
+            if done:
+                return None
+            try:
+                await self._check_claim(job_id, deadline)
+            except QueueError as error:
+                if not error.retryable:
+                    return error
+                logger.warning("Job status check failed: %s", error.code)
+
+    async def _execute_with_status(
+        self, job: VerifiedJobInput, deadline: float
+    ) -> ProviderResult:
+        async with asyncio.TaskGroup() as group:
+            execution = group.create_task(self._orchestrator.execute(job))
+            monitor = group.create_task(
+                self._watch_claim(job.job_id, deadline, execution)
+            )
+            done, _ = await asyncio.wait(
+                {execution, monitor}, return_when=asyncio.FIRST_COMPLETED
+            )
+            stopped = monitor.result() if monitor in done else None
+            if stopped is not None:
+                # Wait for Orchestrator and Provider cleanup before taking another Job.
+                execution.cancel()
+            else:
+                monitor.cancel()
+        if stopped is not None:
+            raise stopped
+        return execution.result()
 
     async def _submit_completion(
         self,

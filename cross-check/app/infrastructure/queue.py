@@ -9,7 +9,7 @@ from uuid import UUID
 import httpx
 
 from app.application.ports import QueueError
-from app.domain.enums import Provider
+from app.domain.enums import JobState, Provider
 from app.domain.models import (
     ClaimedJob,
     JobCompletion,
@@ -18,6 +18,7 @@ from app.domain.models import (
 )
 
 _REQUEST_TIMEOUT = 5.0
+_STATUS_TIMEOUT = 2.0
 _MAX_CLAIM_BYTES = 64 * 1024
 _MAX_ACK_BYTES = 4 * 1024
 _MAX_RESULT_BYTES = 120 * 1024
@@ -181,6 +182,29 @@ class QueueClient:
                 )
             }
         )
+
+    async def get_status(self, job_id: UUID, timeout_seconds: float) -> JobState:
+        status, payload = await self._post(
+            "/worker/status",
+            _encode_json({"job_id": str(job_id)}),
+            min(_STATUS_TIMEOUT, timeout_seconds),
+            _MAX_ACK_BYTES,
+            QueueError("invalid_job_status", job_scoped=True),
+        )
+        if status == 404:
+            raise QueueError("job_not_found", job_scoped=True)
+        if status != 200:
+            raise _http_error(status)
+        if payload.keys() == {"job_id", "state"} and payload["job_id"] == str(job_id):
+            state = payload["state"]
+            if isinstance(state, str) and state in (
+                JobState.CLAIMED,
+                JobState.COMPLETED,
+                JobState.TIMED_OUT,
+                JobState.CANCELLED,
+            ):
+                return JobState(state)
+        raise QueueError("invalid_job_status", job_scoped=True)
 
     async def complete(self, completion: JobCompletion, timeout_seconds: float) -> None:
         deadline = perf_counter() + timeout_seconds

@@ -1,5 +1,7 @@
 from typing import Protocol
+from uuid import UUID
 
+from app.domain.enums import JobState
 from app.domain.models import (
     ClaimedJob,
     JobCompletion,
@@ -22,6 +24,9 @@ class ProviderPort(Protocol):
 class QueuePort(Protocol):
     async def claim(self) -> ClaimedJob | None:
         """Poll once. The returned time budget accounts for transport delay."""
+
+    async def get_status(self, job_id: UUID, timeout_seconds: float) -> JobState:
+        """Read the state of this Worker's claimed Job within the caller's budget."""
 
     async def complete(self, completion: JobCompletion, timeout_seconds: float) -> None:
         """Deliver one receipt, allowing identical retries within the total timeout."""

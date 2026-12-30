@@ -5,8 +5,10 @@
 | 경로 | 사용자 신원과 동작 |
 | --- | --- |
 | `POST /owner/test-questions` | `X-CrossCheck-Registration-Token`에 서버가 매핑한 소유자로 질문과 설정을 등록해요. |
+| `POST /owner/jobs/cancel` | 등록과 동일한 소유자 자격 증명으로 기존 Job의 명시적 취소를 요청해요. |
 | `POST /worker/claim` | `X-CrossCheck-Worker-Token`에 매핑된 Worker와 허용 소유자 범위에서만 청구해요. 기존 Provider 활성화 헤더와 Claim 응답 필드를 사용해요. |
 | `POST /worker/complete` | 같은 Worker 인증을 적용하고, 실제 Job을 청구한 Worker인지 확인해요. 같은 Job·Execution ID의 재전송에는 `already_completed`를 반환해요. |
+| `POST /worker/status` | 해당 Job을 청구했고 현재 소유자 범위에도 포함되는 Worker에게 상태만 반환해요. |
 | `POST /mcp` | `initialize`, `server/discover`, `tools/list`는 공개 메타데이터를 반환해요. `crosscheck`, `get_crosscheck_result`는 검증된 Chat 사용자에게만 제공해요. |
 
 ## 인증과 비밀 설정
@@ -31,6 +33,27 @@ HTTP `Origin`이 있으면 `createGateway({ allowedMcpOrigins })`에 명시된 O
 `crosscheck`는 소유권과 등록 원문·옵션을 검증한 뒤 Job을 한 번 생성하고 조회 서비스에서 결과를 기다려요. 대기 상한은 117초이며, 플랫폼의 Chat 요청 한도는 아직 확인되지 않았어요. 요청에 취소 신호가 전달되면 새 조회를 멈추고 대기 타이머를 정리해요. 이미 시작한 DB 작업, Job 실행 및 결과 보존은 각각의 서비스와 기한을 따라가요.
 
 같은 등록으로 다시 `crosscheck`를 호출하면 이미 사용된 등록으로 응답해요. 완료 응답 유실이나 대기 종료 후에는 같은 등록 ID로 `get_crosscheck_result`를 호출해요. 소유자가 결과 보존 기간 안에 조회하면 원래 Job·Execution ID와 완료 결과를 같은 MCP 형식으로 받아요.
+
+## 명시적 취소와 상태 조회
+
+두 경로 모두 `Content-Type: application/json`이 필요해요. 성공 응답은 `{"job_id":"<UUID>","state":"<state>"}`이며 응답 캐시는 저장하지 않아요.
+
+| 경로 | 요청 본문 | 반환 가능한 상태 |
+| --- | --- | --- |
+| `POST /owner/jobs/cancel` | `{"test_question_id":"<UUID>"}` | `cancelled`, `completed`, `expired`, `timed_out` |
+| `POST /worker/status` | `{"job_id":"<UUID>"}` | `claimed`, `cancelled`, `completed`, `timed_out` |
+
+인증 실패는 `401 unauthorized`, 잘못된 입력은 `400 invalid_arguments`, 존재하지 않거나 소유 범위 밖에 있는 Job은 공통으로 `404 job_not_found`를 반환해요. 저장소 오류는 `503 queue_unavailable`로 응답해요.
+
+취소는 소유자의 등록 전용 토큰으로 기한이 남은 Job에만 확정해요. 완료가 먼저 확정되면 결과는 보존되고, 취소가 먼저 확정되면 늦은 완료가 `409 result_rejected`로 거부돼요. 같은 취소 요청을 재전송하면 당시 확정된 상태가 반환돼요. MCP 연결 유실이나 대기 종료는 응답 대기만 끝내요.
+
+Worker는 Provider를 호출하기 전에 Claim을 확인하고 실행 중에는 2초 간격으로 확인해요. 각 상태 요청에는 최대 2초와 남은 Job 예산 중 작은 값을 적용해요. 첫 확인이 일시적으로 실패하면 한 번 재시도하고, 확인할 수 없으면 실행을 시작하지 않아요. 실행 중 일시적인 상태 조회 장애는 다음 확인으로 넘기고, 확정된 종료 상태나 권한 오류를 받으면 로컬 실행을 중단해요. Orchestrator와 Provider가 로컬 I/O 및 하위 프로세스 정리를 마친 뒤 다음 Job을 받을 수 있어요. 로컬 정리만으로 Provider 서버의 추론이 중단됐는지는 확인할 수 없어요.
+
+## 만료 데이터 정리와 예약 실행
+
+`cleanupExpiredData(db)`는 기존 스키마에서 동작하는 D1 트랜잭션 배치를 실행해요. 대기 또는 실행 기한을 넘긴 Job을 `expired` 또는 `timed_out`으로 전환하고, 정리 실행 시간이 아니라 원래 기한을 종료 시각으로 기록해요. 이미 생성된 유효한 Job의 질문은 등록 TTL이 지나도 Claim 전달에 필요할 때 보존해요. 만료된 미사용 질문과 종료된 Job의 질문 암호문, 저장한 지 10분이 지난 결과 암호문을 제거해요. Job 종료 후 24시간이 지나면 기존 외래 키로 Job과 완료 영수증을 함께 삭제해요. 참조가 없는 등록 행은 등록 만료 후 24시간이 지나면 삭제해요. 조회와 완료 확인은 정리 작업이 늦어져도 동일한 기한을 적용해요.
+
+Fetch 진입점과 분리된 `scheduled` 어댑터에서 같은 함수를 호출해요. Sites는 게시한 Site에 연결되는 클라우드 예약 작업을 안내해요. 그 예약 작업이 이 Gateway의 코드 수준 `scheduled` 핸들러를 호출하고 동일한 D1 바인딩을 사용할 수 있는지는 미확인 상태예요. 예약 설정은 적용하지 않았어요. 암호문 제거는 활성 DB 행에 적용되며 백업과 복제본의 물리적 삭제는 별도예요. [Sites 예약 작업 안내](https://help.openai.com/en/articles/20001339-creating-and-using-chatgpt-sites)
 
 로컬 검증은 Node의 Fetch API와 SQLite, 모의 Chat 신원으로 실행해요.
 

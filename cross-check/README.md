@@ -2,7 +2,7 @@
 
 실제 일반 ChatGPT의 최초 답변을 독립적인 GPT 또는 Claude 답변과 비교 검증하는 개인용 AI 엔지니어링 포트폴리오예요. 단일 모델의 답변을 그대로 신뢰하는 대신, 별도의 독립 답변과 확인 가능한 근거를 바탕으로 최초 결론을 유지하거나 수정하는 흐름을 목표로 해요.
 
-**현재 단계는 Week 2 · Day 8 STEP 6이에요. 정식 Gateway의 HTTP·MCP 진입점을 연결하고 로컬 SQLite로 검증했어요.**
+**현재 단계는 Week 2 · Day 8 STEP 7이에요. 정식 Gateway의 만료 정리와 Worker 원격 취소를 구현하고 로컬에서 검증했어요.**
 
 ## 핵심 설계
 
@@ -48,7 +48,8 @@ flowchart TD
 | Day 6 | ClaudeProvider, Agent SDK, 구독 인증 확인, 프로세스 격리 및 JSON 통신 | 구현·오프라인 검증 완료 |
 | Day 7 | Queue Client, Worker 실행 진입점, claim·complete 계약과 결과 재전송 검증 | 구현·오프라인 검증 완료 |
 | Day 8 STEP 1–6 | Gateway 스키마, 등록·Job 생성, Claim·완료, 결과 복구 및 HTTP·MCP 진입점 | 구현·로컬 SQLite 검증 완료 |
-| 다음 | 로컬 등록·조회 API, Sites 신원 검증과 운영 연동 | 예정 |
+| Day 8 STEP 7 | 데이터 보존 기한 적용, 명시적 취소, Worker 실행 상태 확인 및 정리 | 구현·로컬 검증 완료 |
+| 다음 | 로컬 등록·조회 API, Sites 신원·예약 실행 확인과 운영 연동 | 예정 |
 
 ### 현재 구현된 기능
 
@@ -73,7 +74,7 @@ flowchart TD
 | 정식 코드 실제 구독 인증·모델 호출·일반 Chat E2E | 미검증 |
 | 정량 품질 비교 | 사전 등록 12문항, 실측 미실행 |
 
-정식 Gateway의 Chat 신원 확인, 원격 Job 취소, 운영 데이터 정리와 품질 실측은 후속 작업이에요. Day 7 검토 기록은 [Day 7 코드 리뷰](docs/learning/week2-day7.md)에 있어요.
+정식 Gateway의 Chat 신원 확인, Sites 예약 실행 연동과 품질 실측은 후속 작업이에요. Day 7 검토 기록은 [Day 7 코드 리뷰](docs/learning/week2-day7.md)에 있어요.
 
 ## 기술 스택
 
