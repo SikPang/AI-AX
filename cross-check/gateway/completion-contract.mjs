@@ -80,7 +80,7 @@ function validMetadata(metadata) {
     input_fields[1] === "context" && metadata.new_request === true;
 }
 
-function validResult(result) {
+export function validResult(result) {
   if (result?.status !== "b_complete") {
     return hasFields(result, ["status"]) && FAILURE_STATUSES.has(result.status);
   }
