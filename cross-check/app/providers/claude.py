@@ -4,8 +4,8 @@ import os
 import signal
 import sys
 import tempfile
-from collections.abc import Mapping
-from contextlib import suppress
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from time import perf_counter
 
@@ -49,6 +49,16 @@ class ClaudeProvider:
         self._config_dir = (config_dir or default_claude_config_dir()).absolute()
         self._usage_credits_disabled = usage_credits_disabled
 
+    async def verify_authentication(self) -> bool:
+        try:
+            with tempfile.TemporaryDirectory(prefix="crosscheck-claude-") as directory:
+                async with self._runtime(
+                    "--check-auth", Path(directory), perf_counter() + 20, limit=0
+                ):
+                    return True
+        except (OSError, TimeoutError, ValueError):
+            return False
+
     async def execute(self, job: VerifiedJobInput) -> ProviderResult:
         started = perf_counter()
         if job.options.provider != Provider.CLAUDE:
@@ -70,7 +80,25 @@ class ClaudeProvider:
         self, job: VerifiedJobInput, work_dir: Path, started: float
     ) -> ProviderResult:
         payload = job.model_dump_json().encode("utf-8")
-        deadline = started + job.timeout_seconds
+        async with self._runtime(
+            "--usage-credits-disabled",
+            work_dir,
+            started + job.timeout_seconds,
+            limit=MAX_RESULT_BYTES,
+            payload=payload,
+        ) as stdout:
+            return ProviderResult.model_validate(load_json(stdout))
+
+    @asynccontextmanager
+    async def _runtime(
+        self,
+        command: str,
+        work_dir: Path,
+        deadline: float,
+        *,
+        limit: int,
+        payload: bytes | None = None,
+    ) -> AsyncIterator[bytes]:
         remaining = deadline - perf_counter()
         if remaining <= 0:
             raise TimeoutError
@@ -78,8 +106,12 @@ class ClaudeProvider:
         spawn = asyncio.create_task(
             asyncio.create_subprocess_exec(
                 *_RUNTIME_COMMAND,
-                "--usage-credits-disabled",
-                stdin=asyncio.subprocess.PIPE,
+                command,
+                stdin=(
+                    asyncio.subprocess.DEVNULL
+                    if payload is None
+                    else asyncio.subprocess.PIPE
+                ),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
                 env=build_claude_env(os.environ, self._config_dir),
@@ -93,18 +125,15 @@ class ClaudeProvider:
             async with asyncio.timeout(remaining):
                 process = await asyncio.shield(spawn)
                 output = asyncio.create_task(
-                    read_process_output(process, MAX_RESULT_BYTES, payload)
+                    read_process_output(process, limit, payload)
                 )
                 stdout = await asyncio.shield(output)
                 if perf_counter() >= deadline:
                     raise TimeoutError
                 if process.returncode != 0:
-                    return failure_result(
-                        job, ProviderErrorCode.MODEL_CALL_FAILED, started
-                    )
-                result = ProviderResult.model_validate(load_json(stdout))
-                complete = True
-                return result
+                    raise OSError("Claude runtime exited unsuccessfully")
+            yield stdout
+            complete = True
         finally:
             if not complete:
                 await _finish_cleanup(asyncio.create_task(_stop_runtime(spawn, output)))

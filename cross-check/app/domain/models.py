@@ -1,10 +1,10 @@
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 from uuid import UUID
-from pydantic import AwareDatetime
 
 from pydantic import (
     AfterValidator,
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -86,7 +86,8 @@ def is_identifiable_web_url(url: str | None) -> bool:
     if (
         not url
         or len(url) > 4096
-        or any(char.isspace() or ord(char) < 32 for char in url)
+        or "\\" in url
+        or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url)
     ):
         return False
 
@@ -96,6 +97,7 @@ def is_identifiable_web_url(url: str | None) -> bool:
             parsed.scheme in {"http", "https"}
             and parsed.hostname
             and parsed.username is None
+            and parsed.port != 0
         )
     except ValueError:
         return False
@@ -158,6 +160,7 @@ class ProviderResult(BaseModel):
 
         return self
 
+
 class ClaimedJob(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -172,6 +175,7 @@ class ClaimedJob(BaseModel):
     def validate_question(cls, value: str) -> str:
         return VerifiedJobInput.validate_question(value)
 
+
 class JobCompletion(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -181,4 +185,4 @@ class JobCompletion(BaseModel):
     worker_started_at: AwareDatetime
     worker_finished_at: AwareDatetime
     options: ProviderOptions
-    worker_elapsed_ms: int = Field(ge=0, strict=True)
+    worker_elapsed_ms: int = Field(ge=0, le=150_000, strict=True)

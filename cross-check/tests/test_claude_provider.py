@@ -290,6 +290,26 @@ async def test_runtime_entrypoint_round_trip_without_a_valid_profile(tmp_path, j
     assert result.error_code == ProviderErrorCode.AUTHENTICATION_FAILED
 
 
+async def test_authentication_check_reaps_runtime_on_cancel(monkeypatch, tmp_path):
+    process = FakeProcess(stdin=None)
+    started, launches, signals = arrange_process(monkeypatch, process)
+    task = asyncio.create_task(ClaudeProvider(tmp_path).verify_authentication())
+    await started.wait()
+    task.cancel()
+    process.stdout.feed_eof()
+    await process.waiting.wait()
+    process.exit(-signal.SIGKILL)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    [launch] = launches
+    assert launch["args"][-1] == "--check-auth"
+    assert launch["stdin"] == asyncio.subprocess.DEVNULL
+    assert launch["env"]["CLAUDE_CONFIG_DIR"] == str(tmp_path)
+    assert not launch["cwd"].exists()
+    assert signals == [(process.pid, signal.SIGKILL)]
+
+
 async def test_cancel_reaps_synthetic_runtime_with_a_child_holding_stdout(
     monkeypatch, tmp_path, job
 ):

@@ -608,6 +608,26 @@ async def test_invalid_runtime_input_fails_without_executing(monkeypatch, payloa
     assert await runtime.main() == 2
 
 
+@pytest.mark.parametrize("verified", [True, False])
+async def test_auth_only_runtime_reuses_subscription_check(monkeypatch, verified):
+    cli = Path("synthetic-cli")
+    calls = []
+
+    async def check(cli_path, work_dir):
+        calls.append((cli_path, work_dir))
+        if not verified:
+            raise runtime.ClaudeRuntimeError(ProviderErrorCode.AUTHENTICATION_FAILED)
+
+    forbid_sdk(monkeypatch)
+    monkeypatch.setattr(runtime, "find_bundled_cli", lambda: cli)
+    monkeypatch.setattr(runtime, "verify_subscription", check)
+    monkeypatch.setattr(sys, "stdin", None)
+    monkeypatch.setattr(sys, "argv", ["runtime", "--check-auth"])
+
+    assert await runtime.main() == (0 if verified else 1)
+    assert calls == [(cli, Path.cwd())]
+
+
 @pytest.mark.parametrize("confirmed", [True, False])
 async def test_runtime_serializes_single_bounded_result(monkeypatch, job, confirmed):
     stdout = io.BytesIO()

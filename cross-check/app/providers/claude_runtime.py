@@ -660,6 +660,13 @@ async def execute_sdk_job(
 
 async def main() -> int:
     logging.getLogger("claude_agent_sdk").setLevel(logging.CRITICAL + 1)
+    if sys.argv[1:] == ["--check-auth"]:
+        try:
+            await verify_subscription(find_bundled_cli(), Path.cwd())
+        except ClaudeRuntimeError:
+            return 1
+        return 0
+
     payload = sys.stdin.buffer.read(MAX_JOB_BYTES + 1)
     if len(payload) > MAX_JOB_BYTES:
         return 2
