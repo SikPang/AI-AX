@@ -93,6 +93,11 @@ def is_identifiable_web_url(url: str | None) -> bool:
 
     try:
         parsed = urlsplit(validate_utf8(url))
+        if parsed.netloc.startswith("["):
+            # urlsplit accepts trailing text after an IPv6 literal.
+            suffix = parsed.netloc.partition("]")[2]
+            if suffix and not suffix.startswith(":"):
+                return False
         return bool(
             parsed.scheme in {"http", "https"}
             and parsed.hostname

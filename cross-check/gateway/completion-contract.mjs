@@ -38,8 +38,14 @@ function boundedString(value, characters) {
 }
 
 function validWebUrl(value) {
-  return boundedString(value, 4096) && !/[\p{White_Space}\u0000-\u001f\u007f\\]/u.test(value) &&
-    /^https?:\/\/[^/?#@]+(?:[/?#]|$)/i.test(value);
+  if (!boundedString(value, 4096) || /[\p{White_Space}\u0000-\u001f\u007f\\]/u.test(value) ||
+      !/^https?:\/\/[^/?#@]+(?:[/?#]|$)/i.test(value)) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.hostname !== "" && parsed.port !== "0";
+  } catch {
+    return false;
+  }
 }
 
 function validSource(source) {
@@ -85,8 +91,8 @@ export function validResult(result) {
     return hasFields(result, ["status"]) && FAILURE_STATUSES.has(result.status);
   }
   return hasFields(result, ["status", "answer", "sources", "metadata"]) && validText(result.answer, MAX_REQUEST_BYTES) &&
-    Array.isArray(result.sources) && result.sources.length <= MAX_SOURCES && result.sources.every(validSource) &&
-    validMetadata(result.metadata);
+    validMetadata(result.metadata) && Array.isArray(result.sources) && result.sources.length <= MAX_SOURCES &&
+    (result.metadata.web_search || result.sources.length === 0) && result.sources.every(validSource);
 }
 
 export function matchesRegisteredOptions(result, registration) {

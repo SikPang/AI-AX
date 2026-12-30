@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
-const MIGRATION = readFileSync(new URL("../migrations/0001_initial.sql", import.meta.url), "utf-8");
+const MIGRATIONS = new URL("../migrations/", import.meta.url);
+const SCHEMA = readdirSync(MIGRATIONS).filter((name) => name.endsWith(".sql")).sort()
+  .map((name) => readFileSync(new URL(name, MIGRATIONS), "utf-8")).join("\n");
 export const START_TIME = 1_800_000_000_000;
 
 export function randomKey() {
@@ -12,7 +14,7 @@ export function randomKey() {
 export function createTestDatabase(t, { fixedClock = true } = {}) {
   const sql = new DatabaseSync(":memory:");
   t.after(() => sql.close());
-  sql.exec(MIGRATION);
+  sql.exec(SCHEMA);
   const clock = { now: START_TIME };
   if (fixedClock) {
     sql.function("unixepoch", (modifier) => {

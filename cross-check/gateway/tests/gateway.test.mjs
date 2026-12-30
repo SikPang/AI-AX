@@ -320,15 +320,15 @@ test("server and caller time limits stop waiting on pending SQLite queries", TIM
   const pending = f.call("crosscheck", input(id), { owner: OWNER });
   await reading;
   const result = (await pending).structuredContent;
-  assert.equal(result.status, "worker_unavailable");
+  assert.equal(result.status, "mcp_wait_timeout");
   assert.equal(result.job_id, f.sql.prepare("SELECT id FROM jobs").get().id);
   blocked.resolve();
 
   const id2 = await f.register();
   const controller = new AbortController();
   controller.abort();
-  assert.deepEqual((await f.call("crosscheck", input(id2), { owner: OWNER, signal: controller.signal })).structuredContent,
-    { status: "request_closed" });
+  assert.equal((await f.rpc("tools/call", { name: "crosscheck", arguments: input(id2) },
+    { owner: OWNER, signal: controller.signal })).status, 400);
   assert.equal(f.countJobs(), 1);
 });
 
@@ -625,4 +625,85 @@ test("a first cleanup after the retention cutoff deletes overdue Jobs in the sam
   assert.equal(storedJob(f, id), undefined);
   assert.equal((await f.worker(CLAIM, {})).status, 204);
   assert.deepEqual(f.sql.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
+test("a bad storage key pair cannot create or take work; recovery uses its dedicated result key", TIME_LIMIT, async (t) => {
+  const f = fixture(t);
+  const id = await f.register();
+  const args = input(id);
+  const misconfigured = { ...f.env, CROSSCHECK_RESULT_ENCRYPTION_KEY: f.env.CROSSCHECK_QUESTION_ENCRYPTION_KEY };
+  const otherMisconfigurations = [
+    { ...f.env, CROSSCHECK_RESULT_ENCRYPTION_KEY: undefined },
+    { ...f.env, CROSSCHECK_RESULT_ENCRYPTION_KEY: "A".repeat(42) + "B=" },
+  ];
+  const headers = { "x-crosscheck-registration-token": f.registerToken };
+  const workerHeaders = { "x-crosscheck-worker-token": f.workers[0].token, "x-crosscheck-gpt-enabled": "1" };
+  for (const bindings of [misconfigured, ...otherMisconfigurations]) {
+    await status(await f.send(REGISTRATION, { question: QUESTION }, { headers, bindings }), 503, "queue_unavailable");
+    const call = await f.call("crosscheck", args, { owner: OWNER, bindings });
+    assert.deepEqual(call.structuredContent, { status: "queue_unavailable" });
+  }
+  assert.equal(f.countJobs(), 0);
+  const job = await enqueue(f, id);
+  await status(await f.send(CLAIM, {}, { headers: workerHeaders, bindings: misconfigured }), 503, "queue_unavailable");
+  assert.equal(storedJob(f, id).state, "queued");
+  assert.equal((await f.worker(CLAIM, {})).status, 200);
+  const receipt = receiptFor(job.id);
+  await status(await f.worker(COMPLETE, receipt), 200, "completed");
+
+  // Separately provisioned result access can use the result key alone.
+  const query = { test_question_id: id };
+  const recovery = await f.call("get_crosscheck_result", query, {
+    owner: OWNER, bindings: { ...f.env, CROSSCHECK_QUESTION_ENCRYPTION_KEY: undefined },
+  });
+  assert.equal(recovery.structuredContent.execution_id, receipt.execution_id);
+  const sameKey = await f.call("get_crosscheck_result", query, {
+    owner: OWNER, bindings: { ...f.env, CROSSCHECK_QUESTION_ENCRYPTION_KEY: f.env.CROSSCHECK_RESULT_ENCRYPTION_KEY },
+  });
+  assert.deepEqual(sameKey.structuredContent, { status: "queue_unavailable" });
+});
+
+test("an MCP wait can expire with a live claim and the same Job can still finish and recover", TIME_LIMIT, async (t) => {
+  const f = fixture(t, { waitTimeoutMs: 300 });
+  const id = await f.register();
+  const reading = nextJobRead(f);
+  const response = f.call("crosscheck", input(id), { owner: OWNER });
+  await reading;
+  const claim = await (await f.worker(CLAIM, {})).json();
+  const expired = (await response).structuredContent;
+  assert.equal(expired.status, "mcp_wait_timeout");
+  assert.equal(expired.job_id, claim.job_id);
+  assert.ok(expired.claimed_at);
+  assert.equal(storedJob(f, id).state, "claimed");
+  const receipt = receiptFor(claim.job_id);
+  await status(await f.worker(COMPLETE, receipt), 200, "completed");
+  const recovered = await f.call("get_crosscheck_result", { test_question_id: id }, { owner: OWNER });
+  assert.equal(recovered.structuredContent.execution_id, receipt.execution_id);
+});
+
+test("a completion in progress cannot defeat the execution deadline and cleanup", TIME_LIMIT, async (t) => {
+  const f = fixture(t);
+  const id = await f.register();
+  const job = await enqueue(f, id);
+  assert.equal((await f.worker(CLAIM, {})).status, 200);
+  const reached = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(release.resolve);
+  f.hooks.before = (statement) => {
+    if (!statement.includes("INSERT INTO job_results")) return;
+    reached.resolve();
+    return release.promise;
+  };
+  const reply = f.worker(COMPLETE, receiptFor(job.id));
+  await reached.promise;
+  try {
+    f.clock.now = job.deadline_at;
+    await cleanupExpiredData(f.db);
+    await status(await cancel(f, id), 200, { job_id: job.id, state: "timed_out" });
+  } finally {
+    release.resolve();
+  }
+  await status(await reply, 409, "result_rejected");
+  assert.equal(f.sql.prepare("SELECT count(*) AS count FROM job_results").get().count, 0);
+  assert.equal(storedJob(f, id).finished_at, job.deadline_at);
 });

@@ -14,7 +14,10 @@ from app.domain.enums import Provider, ProviderErrorCode
 from app.domain.models import JobCompletion, ProviderResult
 from app.infrastructure.queue import QueueClient
 
-MIGRATION = Path(__file__).resolve().parents[1] / "gateway/migrations/0001_initial.sql"
+MIGRATIONS = Path(__file__).resolve().parents[1] / "gateway/migrations"
+SCHEMA = "\n".join(
+    path.read_text(encoding="utf-8") for path in sorted(MIGRATIONS.glob("*.sql"))
+)
 NOW = 1_800_000_000_000
 OWNER = "owner-1"
 CLAIMANT = "worker-1"
@@ -35,7 +38,7 @@ def connect(path):
 @pytest.fixture
 def db():
     with closing(connect(":memory:")) as connection:
-        connection.executescript(MIGRATION.read_text(encoding="utf-8"))
+        connection.executescript(SCHEMA)
         yield connection
 
 
@@ -226,7 +229,7 @@ def test_job_requires_matching_active_registration_and_bounded_deadline(
 def test_concurrent_job_creation_and_claim_each_have_one_winner(tmp_path):
     path = tmp_path / "gateway.sqlite"
     with closing(connect(path)) as connection:
-        connection.executescript(MIGRATION.read_text(encoding="utf-8"))
+        connection.executescript(SCHEMA)
         registration_id = register(connection)
 
     def race(operation):
@@ -576,3 +579,36 @@ async def test_day7_queue_client_works_with_wire_fields_backed_by_new_schema(db)
         await queue.complete(receipt, 1)
     assert seen_acks == ["completed", "already_completed"]
     assert db.execute("SELECT count(*) FROM job_results").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize(
+    ("state", "claimed", "deadline"),
+    [
+        ("expired", False, NOW + 12_000),
+        ("timed_out", True, NOW + 117_000),
+        ("cancelled", False, NOW + 12_000),
+        ("cancelled", True, NOW + 117_000),
+    ],
+)
+def test_terminal_transition_cannot_extend_original_deadline(
+    db, state, claimed, deadline
+):
+    job_id = queue_job(db, register(db))
+    if claimed:
+        assert claim_job(db)["id"] == job_id
+
+    def transition(at):
+        db.execute(
+            "UPDATE jobs SET state=?, finished_at=? WHERE id=?",
+            (state, at, job_id),
+        )
+
+    invalid_time = deadline if state == "cancelled" else deadline + 1
+    with pytest.raises(sqlite3.IntegrityError, match="violates its deadline"):
+        transition(invalid_time)
+    transition(deadline - 1 if state == "cancelled" else deadline)
+    stored = db.execute(
+        "SELECT state, finished_at, metadata_expires_at FROM jobs WHERE id=?", (job_id,)
+    ).fetchone()
+    assert stored["state"] == state
+    assert stored["metadata_expires_at"] == stored["finished_at"] + 86_400_000

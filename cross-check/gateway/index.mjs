@@ -8,6 +8,7 @@ import { cancelOwnedJob, readWorkerJob } from "./job-state.mjs";
 import { handleMcp } from "./mcp.mjs";
 import { createRegistrationService } from "./registrations.mjs";
 import { createResultService } from "./results.mjs";
+import { validStorageKeys } from "./storage-cipher.mjs";
 import { MAX_WAIT_MS, runToolCall } from "./wait-for-result.mjs";
 
 const REGISTRATION_PATH = "/owner/test-questions";
@@ -25,6 +26,7 @@ async function handleOwner(path, request, env, services) {
   const { body, error } = await readJson(request, path === REGISTRATION_PATH ? 64 * 1024 : 4096);
   if (error) return jsonResponse(error, { status: "invalid_arguments" });
   if (path === CANCEL_PATH) return cancelOwnedJob(services.db, owner, body);
+  if (!validStorageKeys(services)) return jsonResponse(503, { status: "queue_unavailable" });
   const result = await createRegistrationService(services).registerQuestion(owner, body);
   const status = result.status === "registered" ? 201 : result.status === "queue_unavailable" ? 503 : 400;
   return jsonResponse(status, result);
@@ -42,6 +44,7 @@ async function handleWorker(path, request, env, services) {
     return jsonResponse(400, { status: "invalid_arguments" });
   }
   const enabled = PROVIDERS.filter((provider) => request.headers.get(`x-crosscheck-${provider}-enabled`) === "1");
+  if (enabled.length && !validStorageKeys(services)) return jsonResponse(503, { status: "queue_unavailable" });
   return createClaimService(services).claimJob(worker, enabled);
 }
 
@@ -81,7 +84,9 @@ export function createGateway({
         name,
         args,
         verifyOwner: () => authenticateChat(request, env, verifyChatIdentity),
-        registrations: createRegistrationService(services),
+        createJob: validStorageKeys(services)
+          ? createRegistrationService(services).createJob
+          : () => ({ status: "queue_unavailable" }),
         results: createResultService(services),
         requestSignal: request.signal,
         waitTimeoutMs,

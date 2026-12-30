@@ -306,3 +306,22 @@ test("bad or reused result key and encryption failure leave the Job claimed", as
   assert.equal(f.count(), 0);
   assert.equal(f.job(id).state, "claimed");
 });
+
+test("rejects duplicate result keys and malformed or disabled web evidence before committing", async (t) => {
+  const f = fixture(t);
+  const id = await f.enqueue();
+  const receipt = receiptFor(id);
+  const duplicate = JSON.stringify(receipt).replace('"answer":', '"answ\\u0065r":"ambiguous","answer":');
+  await expect(await f.submit(duplicate), 400, "invalid_result");
+  const source = { url: "https://example.org/doc", title: "문서", evidence: ["answer_citation"] };
+  await expect(await f.submit({ ...receipt, result: { ...receipt.result, sources: [source] } }), 400, "invalid_result");
+  assert.equal(f.job(id).state, "claimed");
+
+  const claude = await f.enqueue({ options: CLAUDE });
+  const webReceipt = receiptFor(claude, successResult(CLAUDE));
+  for (const url of ["https://example.org:0/", "https://example.org:65536/", "https://[::1]trailer/", "https://:443/"]) {
+    const result = { ...webReceipt.result, sources: [{ ...source, url }] };
+    await expect(await f.submit({ ...webReceipt, result }), 400, "invalid_result");
+  }
+  assert.equal(f.count(), 0);
+});

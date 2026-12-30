@@ -590,6 +590,7 @@ def test_web_evidence_matches_poc_shape_and_keeps_evidence_distinct(receipt, pro
                             ),
                             WebSource(url=visited, source_type="page_target"),
                             WebSource(url=bad_port),
+                            WebSource(url="https://[::1]invalid/"),
                             WebSource(url="javascript:discarded"),
                         )
                         + extra,
@@ -710,11 +711,15 @@ async def test_job_status_response_is_strict(code, changes, error, job_scoped):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("response_code", "state", "error"),
-    [(200, JobState.CANCELLED, "job_cancelled"), (403, None, "access_rejected")],
+    ("response_code", "state", "error", "cancel_worker"),
+    [
+        (200, JobState.CANCELLED, "job_cancelled", False),
+        (403, None, "access_rejected", False),
+        (200, JobState.CANCELLED, "job_cancelled", True),
+    ],
 )
 async def test_worker_cancels_provider_after_status_change(
-    monkeypatch, response_code, state, error
+    monkeypatch, response_code, state, error, cancel_worker
 ):
     monkeypatch.setattr(worker_module, "_STATUS_POLL_SECONDS", 0.01)
     entered = asyncio.Event()
@@ -754,10 +759,20 @@ async def test_worker_cancels_provider_after_status_change(
         )
         try:
             await asyncio.wait_for(cleaning.wait(), 2)
+            if cancel_worker:
+                task.cancel()
+                await asyncio.sleep(0)
+                task.cancel()
+                await asyncio.sleep(0)
             assert not task.done()
         finally:
             can_exit.set()
-        with pytest.raises(QueueError, match=error):
+        failure = (
+            pytest.raises(asyncio.CancelledError)
+            if cancel_worker
+            else pytest.raises(QueueError, match=error)
+        )
+        with failure:
             await asyncio.wait_for(task, 2)
     assert checks == 3
 
@@ -879,3 +894,48 @@ async def test_status_preflight_retries_a_temporary_error_within_original_budget
     assert checks == 2
     assert clock.sleeps == [0.5]
     assert executed.timeout_seconds == 81.5
+
+
+@pytest.mark.asyncio
+async def test_unexpected_provider_task_cancellation_is_a_job_failure():
+    class SelfCancellingProvider:
+        async def execute(self, _job):
+            raise asyncio.CancelledError
+
+    submitted = []
+
+    def server(request):
+        if request.url.path == "/worker/status":
+            return status_response(request)
+        if request.url.path == "/worker/claim":
+            return httpx.Response(200, json=claim_payload())
+        assert request.url.path == "/worker/complete"
+        submitted.append(json.loads(request.content)["result"])
+        return httpx.Response(200, json={"status": "completed"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
+        job = await make_queue(client).claim()
+        await make_worker(client, SelfCancellingProvider()).process_job(job)
+    assert submitted == [{"status": "model_call_failed"}]
+
+
+def test_worker_omits_web_evidence_when_search_is_disabled(receipt):
+    receipt = receipt.model_copy(
+        update={
+            "result": receipt.result.model_copy(
+                update={
+                    "evidence": WebEvidence(
+                        sources=(WebSource(url="https://example.org/old"),),
+                        tool_events=(
+                            WebToolEvent(tool_name="web_search", status="completed"),
+                        ),
+                    )
+                }
+            )
+        }
+    )
+    result = serialize_sites_result(receipt)
+    assert result["sources"] == []
+    assert result["metadata"]["web_calls"] == 0
+    assert result["metadata"]["web_evidence"]["calls"] == []
+    assert result["metadata"]["web_evidence"]["search_performed"] is False

@@ -36,6 +36,11 @@ class Orchestrator:
             await self._cancel_provider(task)
             return self._failure(job, ProviderErrorCode.TIMEOUT, started)
 
+        if task.cancelled():
+            # Adapter-task cancellation is a failed execution. Caller cancellation
+            # is delivered to the wait above and still propagates after cleanup.
+            return self._failure(job, ProviderErrorCode.MODEL_CALL_FAILED, started)
+
         try:
             result = task.result()
         except TimeoutError:

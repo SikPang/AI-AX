@@ -1,4 +1,5 @@
 import { isAuthenticatedId, isScopedWorker } from "./contracts.mjs";
+import { parseStrictJson } from "./strict-json.mjs";
 
 const encoder = new TextEncoder();
 
@@ -18,7 +19,7 @@ async function matchesToken(presented, expected) {
 
 function workerCredentials(env) {
   const configured = env.CROSSCHECK_WORKER_CREDENTIALS;
-  const workers = configured === undefined ? [] : JSON.parse(configured);
+  const workers = configured === undefined ? [] : parseStrictJson(configured);
   if (!Array.isArray(workers)) return null;
 
   const tokens = new Set([env.CROSSCHECK_REGISTRATION_TOKEN]);

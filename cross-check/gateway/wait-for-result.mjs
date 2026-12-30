@@ -32,7 +32,7 @@ async function pause(milliseconds, signal) {
 }
 
 export async function runToolCall({
-  name, args, verifyOwner, registrations, results, requestSignal, waitTimeoutMs, pollIntervalMs,
+  name, args, verifyOwner, createJob, results, requestSignal, waitTimeoutMs, pollIntervalMs,
 }) {
   const controller = new AbortController();
   const { signal } = controller;
@@ -41,14 +41,16 @@ export async function runToolCall({
   else requestSignal.addEventListener("abort", close, { once: true });
   const timer = setTimeout(() => controller.abort(WAIT_EXPIRED), waitTimeoutMs);
   let pending;
+  let authenticated = false;
 
   try {
     const owner = await untilAbort(verifyOwner, signal);
     if (owner === null) return { status: "chat_user_required" };
+    authenticated = true;
     const read = (input) => untilAbort(() => results.readRegisteredResult(owner, input), signal);
     if (name === "get_crosscheck_result") return await read(args);
 
-    const queued = await untilAbort(() => registrations.createJob(owner, args, { signal }), signal);
+    const queued = await untilAbort(() => createJob(owner, args, { signal }), signal);
     if (queued.status !== "queued") return queued;
     pending = queued;
     const lookup = { test_question_id: args.test_question_id };
@@ -62,7 +64,7 @@ export async function runToolCall({
     }
   } catch (error) {
     const status = error === REQUEST_CLOSED ? "request_closed" :
-      error === WAIT_EXPIRED && pending ? (pending.status === "claimed" ? "worker_timeout" : "worker_unavailable") :
+      error === WAIT_EXPIRED && authenticated ? "mcp_wait_timeout" :
       "queue_unavailable";
     return { ...pending, status };
   } finally {

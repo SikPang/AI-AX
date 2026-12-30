@@ -56,7 +56,7 @@ function resultStatus(job) {
  * adapter. Returns the payload for MCP structuredContent. Retention cleanup
  * owns deletion; this service only reads and enforces visibility deadlines.
  */
-export function createResultService({ db, resultEncryptionKey }) {
+export function createResultService({ db, resultEncryptionKey, questionEncryptionKey }) {
   let resultKey;
 
   async function readRegisteredResult(authenticatedUserId, args) {
@@ -75,7 +75,7 @@ export function createResultService({ db, resultEncryptionKey }) {
       const status = resultStatus(job);
       if (status) return status;
 
-      const key = await (resultKey ??= importResultKey(resultEncryptionKey));
+      const key = await (resultKey ??= importResultKey(resultEncryptionKey, questionEncryptionKey));
       const result = await openResult(key, job.id, job.execution_id, job.result_ciphertext);
       if (!validResult(result) || result.status !== job.outcome) return { status: "queue_unavailable" };
 

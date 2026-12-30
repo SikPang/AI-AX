@@ -14,6 +14,7 @@ from app.domain.models import (
     ClaimedJob,
     JobCompletion,
     ProviderOptions,
+    WebEvidence,
     is_identifiable_web_url,
 )
 
@@ -316,7 +317,9 @@ def _sites_time(value: datetime) -> str:
 def _serialize_web_evidence(
     completion: JobCompletion,
 ) -> tuple[list[dict[str, object]], dict[str, object]]:
-    evidence = completion.result.evidence
+    evidence = (
+        completion.result.evidence if completion.options.web_search else WebEvidence()
+    )
     action_names = _WEB_ACTIONS[completion.options.provider]
     calls: list[dict[str, str]] = []
     targets: dict[str, list[str]] = {}
@@ -415,7 +418,7 @@ def serialize_sites_result(completion: JobCompletion) -> dict[str, object]:
             "requested_effort": result.requested_effort,
             "reported_effort": result.reported_effort,
             "web_search": options.web_search,
-            "web_calls": len(result.evidence.tool_events),
+            "web_calls": len(result.evidence.tool_events) if options.web_search else 0,
             "web_evidence": web_evidence,
             "output_tokens": output_tokens,
             "provider_elapsed_seconds": elapsed,

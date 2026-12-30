@@ -18,11 +18,22 @@ function decodeBase64(value) {
   return bytes;
 }
 
+// A canonical Base64 encoding of 32 bytes ends with one padding character
+// and a third sextet whose two unused bits are zero.
+export function validStorageKey(value) {
+  return typeof value === "string" && value.length === 44 &&
+    /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/.test(value);
+}
+
+export function validStorageKeys({ questionEncryptionKey, resultEncryptionKey }) {
+  return validStorageKey(questionEncryptionKey) && validStorageKey(resultEncryptionKey) &&
+    questionEncryptionKey !== resultEncryptionKey;
+}
+
 export async function importStorageKey(value) {
-  if (typeof value !== "string" || value.length !== 44) throw new TypeError("Invalid storage key");
+  if (!validStorageKey(value)) throw new TypeError("Invalid storage key");
   const bytes = decodeBase64(value);
   try {
-    if (bytes.length !== 32) throw new TypeError("Invalid storage key");
     return await crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt", "decrypt"]);
   } finally {
     bytes.fill(0);
