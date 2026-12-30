@@ -2,7 +2,7 @@
 
 실제 일반 ChatGPT의 최초 답변을 독립적인 GPT 또는 Claude 답변과 비교 검증하는 개인용 AI 엔지니어링 포트폴리오예요. 단일 모델의 답변을 그대로 신뢰하는 대신, 별도의 독립 답변과 확인 가능한 근거를 바탕으로 최초 결론을 유지하거나 수정하는 흐름을 목표로 해요.
 
-**현재 단계는 Week 2 · Day 7이에요. Queue Client와 Worker 구현 및 오프라인 검증을 마쳤어요.**
+**현재 단계는 Week 2 · Day 8 STEP 6이에요. 정식 Gateway의 HTTP·MCP 진입점을 연결하고 로컬 SQLite로 검증했어요.**
 
 ## 핵심 설계
 
@@ -34,7 +34,7 @@ flowchart TD
     C --> CP["Claude Agent SDK · 격리 실행"]
 ```
 
-Worker와 Queue Client는 저장소의 PoC Sites 서버 계약을 기준으로 로컬에서 검증했어요. 다음 작업은 로컬 등록·조회 API, 정식 Sites 통합, Chat 결과 복구예요.
+정식 Gateway는 PoC에서 검증한 Queue Client 계약을 유지해요. [Gateway 문서](gateway/README.md)에 역할별 인증 설정과 Sites의 Chat 신원 확인 항목을 기록했어요.
 
 ## 개발 진행 상황
 
@@ -47,7 +47,8 @@ Worker와 Queue Client는 저장소의 PoC Sites 서버 계약을 기준으로 �
 | Day 5 | GPTProvider, HTTPX·SSE, ChatGPT OAuth 및 토큰 관리 | 구현·오프라인 검증 완료 |
 | Day 6 | ClaudeProvider, Agent SDK, 구독 인증 확인, 프로세스 격리 및 JSON 통신 | 구현·오프라인 검증 완료 |
 | Day 7 | Queue Client, Worker 실행 진입점, claim·complete 계약과 결과 재전송 검증 | 구현·오프라인 검증 완료 |
-| 다음 | 로컬 등록·조회 API, Sites 통합, Chat 결과 복구 | 예정 |
+| Day 8 STEP 1–6 | Gateway 스키마, 등록·Job 생성, Claim·완료, 결과 복구 및 HTTP·MCP 진입점 | 구현·로컬 SQLite 검증 완료 |
+| 다음 | 로컬 등록·조회 API, Sites 신원 검증과 운영 연동 | 예정 |
 
 ### 현재 구현된 기능
 
@@ -56,6 +57,7 @@ Worker와 Queue Client는 저장소의 PoC Sites 서버 계약을 기준으로 �
 - **GPTProvider:** Responses API 직접 호출, SSE 이벤트 및 완료 판정, 텍스트 Delta 복원, 웹 근거 추출, 공식 OAuth와 로컬 토큰 저장·갱신.
 - **ClaudeProvider:** Claude Agent SDK 0.2.192, 모델·effort 지원 여부 확인, 독립 세션·도구·환경 변수 격리, 공식 개인 구독 상태 확인, 자식 프로세스와 표준 입출력 기반 JSON 통신, 프롬프트 및 출력 경계 검증.
 - **Queue Client·Worker** — 활성 Provider의 구독 인증을 확인한 뒤 Job을 수령해요. Claim 왕복 시간을 실행 예산에 반영하고, 결과 전송 시 같은 Job ID·Execution ID·본문을 마감 내 최대 세 번 보내요. 서버는 Job의 원자적 청구와 완료 멱등성을 담당해요.
+- **Gateway** — 질문 등록과 Job 생성, 소유자 범위 내 Claim, 멱등 완료, 등록 ID 기반 MCP 결과 복구를 제공해요.
 - **FastAPI:** 초기 애플리케이션 및 `GET /health` 구현.
 
 실제 보고하지 않은 모델·추론 강도·토큰 사용량을 임의로 추정하지 않으며, 웹 검색과 페이지 원문 조회를 별도로 기록해요.
@@ -71,7 +73,7 @@ Worker와 Queue Client는 저장소의 PoC Sites 서버 계약을 기준으로 �
 | 정식 코드 실제 구독 인증·모델 호출·일반 Chat E2E | 미검증 |
 | 정량 품질 비교 | 사전 등록 12문항, 실측 미실행 |
 
-청구자별 소유권 검증, `echo` 진단 큐 분리, 원격 취소, Chat 결과 복구는 서버 후속 작업이에요. 정식 환경의 보안 및 보존 기간 검증과 품질 실측도 남아 있어요. 자세한 내용은 [Day 7 코드 리뷰](docs/learning/week2-day7.md)에 정리했어요.
+정식 Gateway의 Chat 신원 확인, 원격 Job 취소, 운영 데이터 정리와 품질 실측은 후속 작업이에요. Day 7 검토 기록은 [Day 7 코드 리뷰](docs/learning/week2-day7.md)에 있어요.
 
 ## 기술 스택
 
@@ -103,7 +105,8 @@ app/
 │   └── claude_runtime.py    # SDK 실행·결과 변환
 ├── auth/                    # GPT OAuth·Claude 구독 인증 경계
 └── worker/                  # 실행 진입점·환경 설정·Job 처리
-tests/                       # 정식 코드 자동화 테스트
+tests/                       # Python 자동화 테스트
+gateway/                     # 정식 Gateway, D1 스키마, SQLite 테스트
 poc/                         # 기술 검증 및 운영 PoC 기록
 docs/                        # 요구사항·아키텍처·학습 및 평가 기록
 ```
@@ -158,11 +161,11 @@ uv run --locked python -m app.worker
 uv run --locked pytest
 uv run --locked ruff check app tests
 uv run --locked ruff format --check app tests
-node --test poc/sites-mcp/test.mjs
+node --test gateway/tests/*.test.mjs poc/sites-mcp/test.mjs poc/experiments/response-recovery/recovery.test.mjs
 git diff --check
 ```
 
-Python 테스트는 모의 HTTP 전송, 합성 SDK 메시지, 로컬 하위 프로세스를 사용해요. PoC 서버 테스트는 Node.js의 `node:sqlite`로 로컬 큐 동작을 검증해요.
+Python 테스트는 모의 HTTP 전송, 합성 SDK 메시지, 로컬 하위 프로세스를 사용해요. Gateway와 PoC 서버 테스트는 Node.js의 `node:sqlite`로 로컬 큐 동작을 검증해요.
 
 ## 프로젝트 문서
 

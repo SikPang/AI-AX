@@ -5,6 +5,9 @@ const encoder = new TextEncoder();
 export const DB_NOW_MS = "CAST(round(unixepoch('subsec') * 1000) AS INTEGER)";
 export const PICKUP_MS = 12_000;
 export const EXECUTION_AND_RETURN_MS = 90_000 + 15_000;
+export const PROVIDERS = Object.freeze([...MODELS.keys()]);
+export const REASONING_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max"]);
+export const MAX_DRAFT_BYTES = 16_384;
 export const MAX_RESULT_BYTES = 120 * 1024;
 
 export function modelForProvider(provider) {

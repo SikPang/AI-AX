@@ -1,9 +1,9 @@
 import {
-  DB_NOW_MS, EXECUTION_AND_RETURN_MS, PICKUP_MS, isAuthenticatedId, isWireUuid, modelForProvider, validText,
+  DB_NOW_MS, EXECUTION_AND_RETURN_MS, MAX_DRAFT_BYTES, PICKUP_MS, REASONING_EFFORTS,
+  isAuthenticatedId, isWireUuid, modelForProvider, validText,
 } from "./contracts.mjs";
 import { MAX_QUESTION_BYTES, importQuestionKey, openQuestion, sealQuestion } from "./question-cipher.mjs";
 
-const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 const OPTION_FIELDS = ["provider", "model", "reasoning_effort", "web_search"];
 const REGISTRATION_FIELDS = ["question", ...OPTION_FIELDS];
 const CROSSCHECK_FIELDS = ["test_question_id", "question", "context", "initial_answer", ...OPTION_FIELDS];
@@ -46,7 +46,7 @@ function parseRegistration(input) {
   const expectedModel = modelForProvider(provider);
   const { model = expectedModel } = input;
   if (!expectedModel || expectedModel !== model ||
-      !EFFORTS.has(reasoning_effort) || typeof web_search !== "boolean") {
+      !REASONING_EFFORTS.includes(reasoning_effort) || typeof web_search !== "boolean") {
     return null;
   }
   return { question, provider, model, reasoning_effort, web_search };
@@ -104,7 +104,7 @@ export function createRegistrationService({ db, questionEncryptionKey }) {
     }
   }
 
-  async function createJob(authenticatedUserId, input) {
+  async function createJob(authenticatedUserId, input, { signal } = {}) {
     if (!isAuthenticatedId(authenticatedUserId)) return { status: "chat_user_required" };
     if (!isRecord(input)) return { status: "invalid_arguments" };
     if (!Object.hasOwn(input, "test_question_id") || input.test_question_id === "") {
@@ -117,12 +117,14 @@ export function createRegistrationService({ db, questionEncryptionKey }) {
         !Object.keys(input).every((field) => CROSSCHECK_FIELDS.includes(field)) ||
         !CROSSCHECK_FIELDS.every((field) => Object.hasOwn(input, field)) ||
         context !== "" || typeof web_search !== "boolean" ||
-        !validText(question, MAX_QUESTION_BYTES) || !validText(initial_answer, 16_384)) {
+        !validText(question, MAX_QUESTION_BYTES) || !validText(initial_answer, MAX_DRAFT_BYTES)) {
       return { status: "invalid_arguments" };
     }
 
     try {
+      signal?.throwIfAborted();
       const row = await findRegistration(id, authenticatedUserId);
+      signal?.throwIfAborted();
       const status = registrationStatus(row);
       if (status) return status;
 
@@ -139,12 +141,14 @@ export function createRegistrationService({ db, questionEncryptionKey }) {
       const draft = normalizeForDraftMatch(initial_answer);
       if (!draft || normalizeForDraftMatch(registeredQuestion).includes(draft)) return { status: "invalid_arguments" };
 
+      signal?.throwIfAborted();
       const job = await db.prepare(INSERT_JOB).bind(
         crypto.randomUUID(), id, authenticatedUserId, row.question_ciphertext,
         PICKUP_MS, EXECUTION_AND_RETURN_MS, MAX_PENDING,
       ).first();
       if (job) return { status: "queued", job_id: job.job_id };
 
+      signal?.throwIfAborted();
       const current = await findRegistration(id, authenticatedUserId);
       const currentStatus = registrationStatus(current);
       if (currentStatus) return currentStatus;

@@ -1,4 +1,5 @@
 import { MAX_RESULT_BYTES, isWireUuid, validText } from "./contracts.mjs";
+import { readJson } from "./http.mjs";
 
 const MAX_REQUEST_BYTES = 128 * 1024;
 const MAX_WEB_CALLS = 16;
@@ -20,7 +21,6 @@ const FAILURE_STATUSES = new Set([
 ]);
 const SOURCE_EVIDENCE = new Set(["answer_citation", "search_result", "page_fetch", "find_in_page", "provider_source"]);
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
 
 function hasFields(value, fields) {
   return value !== null && typeof value === "object" && !Array.isArray(value) &&
@@ -102,32 +102,8 @@ export function matchesRegisteredOptions(result, registration) {
 export async function readCompletion(request) {
   if (!(request instanceof Request)) return { error: 400 };
   if (request.method !== "POST") return { error: 405 };
-  const mediaType = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
-  const encoding = request.headers.get("content-encoding")?.trim().toLowerCase() ?? "identity";
-  if (mediaType !== "application/json" || encoding !== "identity") return { error: 415 };
-  if (!request.body || request.bodyUsed || request.body.locked) return { error: 400 };
-
-  const bytes = new Uint8Array(MAX_REQUEST_BYTES);
-  let size = 0;
-  let receipt;
-  const reader = request.body.getReader();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (size + value.byteLength > MAX_REQUEST_BYTES) {
-        await reader.cancel().catch(() => {});
-        return { error: 413 };
-      }
-      bytes.set(value, size);
-      size += value.byteLength;
-    }
-    receipt = JSON.parse(decoder.decode(bytes.subarray(0, size)));
-  } catch {
-    return { error: 400 };
-  } finally {
-    reader.releaseLock();
-  }
+  const { body: receipt, error } = await readJson(request, MAX_REQUEST_BYTES);
+  if (error) return { error };
 
   if (!hasFields(receipt, RECEIPT_FIELDS) || receipt.kind !== "crosscheck" ||
       !isWireUuid(receipt.job_id) || !isWireUuid(receipt.execution_id) ||
