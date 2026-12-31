@@ -54,7 +54,7 @@ flowchart TD
 | 비공개 운영 연결 | 새 Site·D1 배포, Chat 소유자와 등록 CLI·Worker의 소유 범위 연결 | 소유자 인증, 등록, 작업 수령·저장·재조회 확인 |
 | 정식 GPT 운영 검증 | 수정된 GPTProvider로 구독 OAuth 요청 1회, 일반 Chat·운영 D1·Worker 기록 대조 | `b_complete`, A·B 답변 일치, 추가 추론 없이 같은 결과 재조회 확인 |
 | 정식 Claude 운영 검증 | 개인 구독, 일반 Chat·운영 D1·Worker 기록 대조 | 수정 후 `model_call_failed` 및 초기화 격리 검증 실패 확인, B 답변 미확인 |
-| 다음 | Claude SDK의 초기화 격리 메타데이터 확인, Sites 예약 정리 검증 | 검증 대기 |
+| 다음 | Claude 내장 플러그인 비활성화 수정의 운영 재검증, Sites 예약 정리 검증 | 검증 대기 |
 
 ### 현재 구현된 기능
 
@@ -83,6 +83,7 @@ flowchart TD
 | 정식 Claude 첫 운영 실행 (2026-12-31) | Claude Sonnet 5.5, `low`, 웹 검색 꺼짐으로 개인 구독 SDK 세션 1회 실행. 운영 D1과 Worker, 일반 Chat 도구에서 동일 Job ID·Execution ID 및 `web_search_failed` 확인. B 답변 미확인 |
 | 정식 Claude 오류 분류 수정 | 모의 SDK 이벤트 및 하위 프로세스 테스트로 웹 비활성 작업의 도구 위반·권한 거부와 웹 도구 자체 오류를 구분하는 진단 확인 |
 | 정식 Claude 수정 후 재검증 (2026-12-31) | 같은 질문·옵션을 새로 등록해 개인 구독 SDK 세션 1회 실행. 일반 Chat, 운영 D1, Worker가 동일 Job ID·Execution ID 및 `model_call_failed`를 반환. Worker 진단은 `session_isolation_mismatch`, B 답변 미확인 |
+| 정식 Claude 초기화 격리 수정 | 같은 공식 CLI의 로컬 모의 응답에서 내장 플러그인 4개로 인한 검증 실패를 재현하고, 세션별 비활성화 후 정상 완료 확인 |
 | Sites 예약 정리 | 운영 미검증 |
 | 정량 품질 비교 | 사전 등록 12문항, 실측 미실행 |
 
@@ -107,6 +108,8 @@ PoC와 정식 Provider 모두 웹 검색을 끄면 빈 도구 목록, 전체 도
 하위 프로세스는 정해진 진단 코드만 결과와 함께 전달해요. Worker의 `Claude response` 경고는 Job ID, 결과 상태, 웹 검색 설정, 진단 코드를 기록해요. 예상 밖의 도구 이벤트, 권한 거부, 웹 도구가 보고한 오류, 웹 근거 미충족을 구분할 수 있어요. 인증정보, 질문·답변, 도구 인수와 SDK 원본 메시지는 로그에서 제외해요.
 
 수정 후 재검증에서도 일반 Chat의 A는 60을 답했어요. `web_search=false`였고, `model_call_failed`와 `session_isolation_mismatch`를 대조해 SDK 초기화의 MCP 서버·스킬·플러그인 격리 검사에서 중단됐음을 확인했어요. 해당 진단은 어느 필드가 검증에 실패했는지까지는 구분하지 않아요. D1에서 Job과 실행 결과가 각각 한 건이었고, 읽기 전용 재조회에서 같은 실패 결과를 확인했어요. 추가 사용량을 끈 개인 구독에서 SDK 질의 한 건을 기록했고, 추가 세션 없이 Worker가 종료됐어요.
+
+PoC와 정식 Provider를 같은 Claude Code 2.1.345 및 로컬 모의 응답으로 대조했어요. 도구·MCP·스킬 목록은 비어 있었고 내장 플러그인 네 개가 로드됐어요. PoC는 플러그인 수를 기록하면서 답변을 반환했고, 정식 Provider는 빈 플러그인 목록을 요구해 실패했어요. 수정한 Worker는 CLI의 `enabledPlugins` 세션 설정으로 내장 플러그인 네 개를 끄고, 초기화에서 여전히 빈 목록을 요구해요. 동일한 모의 테스트에서 빈 목록과 정상 완료를 확인했어요. 정식 프로필에서도 모델 호출 없이 플러그인 목록 명령으로 네 개가 비활성화되는 것을 확인했어요. 수정 후 실제 모델 운영 재검증은 대기 중이에요.
 
 Day 7 검토 기록은 [Day 7 코드 리뷰](docs/learning/week2-day7.md)에 있어요.
 

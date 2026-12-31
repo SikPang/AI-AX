@@ -52,6 +52,7 @@ _RUNTIME_COMMAND = (
 
 class ClaudeDiagnostic(StrEnum):
     UNEXPECTED_SESSION_TOOLS = "unexpected_session_tools"
+    UNEXPECTED_SESSION_PLUGINS = "unexpected_session_plugins"
     SESSION_ISOLATION_MISMATCH = "session_isolation_mismatch"
     UNEXPECTED_TOOL_USE = "unexpected_tool_use"
     UNEXPECTED_TOOL_RESULT = "unexpected_tool_result"

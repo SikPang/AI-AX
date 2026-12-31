@@ -611,6 +611,18 @@ async def test_unexpected_tool_events_are_rejected(job, messages):
             False,
             [init(plugins=[{"name": "private-plugin"}])],
             "model_call_failed",
+            "unexpected_session_plugins",
+        ),
+        (
+            False,
+            [init(plugins=[{"name": "cc-plugin-agents-md"}])],
+            "model_call_failed",
+            "unexpected_session_plugins",
+        ),
+        (
+            False,
+            [init(mcp_servers=[{"name": "private-server"}])],
+            "model_call_failed",
             "session_isolation_mismatch",
         ),
         (False, [init(), search_pair()[0]], "model_call_failed", "unexpected_tool_use"),

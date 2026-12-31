@@ -134,6 +134,13 @@ def build_sdk_options(
                 "syncClaudeAiSkills": False,
                 "syncClaudeAiPlugins": False,
                 "disableAllHooks": True,
+                # The bundled CLI loads these even with safe mode and no settings sources.
+                "enabledPlugins": {
+                    "cc-plugin-agents-md@builtin": False,
+                    "cc-plugin-privacy@builtin": False,
+                    "cc-plugin-plugin-authoring@builtin": False,
+                    "cc-plugin-verbs@builtin": False,
+                },
             }
         ),
         extra_args={
@@ -422,12 +429,10 @@ def _validate_init(
         or sorted(tools) != (sorted(WEB_TOOLS) if job.options.web_search else [])
     ):
         raise _tool_failure(job, ClaudeDiagnostic.UNEXPECTED_SESSION_TOOLS)
-    if (
-        data.get("mcp_servers") != []
-        or data.get("skills") != []
-        or data.get("plugins", []) != []
-    ):
+    if data.get("mcp_servers") != [] or data.get("skills") != []:
         raise _tool_failure(job, ClaudeDiagnostic.SESSION_ISOLATION_MISMATCH)
+    if data.get("plugins", []) != []:
+        raise _tool_failure(job, ClaudeDiagnostic.UNEXPECTED_SESSION_PLUGINS)
     if work_dir is not None:
         cwd = data.get("cwd")
         if (

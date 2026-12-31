@@ -97,3 +97,9 @@ def test_build_sdk_options_preserves_request_and_isolation_settings(
     assert settings["syncClaudeAiSkills"] is False
     assert settings["syncClaudeAiPlugins"] is False
     assert settings["disableAllHooks"] is True
+    assert settings["enabledPlugins"] == {
+        "cc-plugin-agents-md@builtin": False,
+        "cc-plugin-privacy@builtin": False,
+        "cc-plugin-plugin-authoring@builtin": False,
+        "cc-plugin-verbs@builtin": False,
+    }
