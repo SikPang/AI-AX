@@ -17,14 +17,15 @@
 | --- | --- |
 | `DB` | Gateway 스키마를 사용하는 기본 D1 바인딩 |
 | `CROSSCHECK_REGISTRATION_TOKEN` | 등록 서비스용 토큰. 암호학적으로 안전한 난수 32바이트를 소문자 16진수로 인코딩한 값 |
-| `CROSSCHECK_REGISTRATION_OWNER_ID` | 등록 토큰에 연결된 소유자 ID |
+| `CROSSCHECK_REGISTRATION_OWNER_ID` | 등록 토큰에 연결된 소유자 ID. 정식 Sites에서는 검증한 사이트 범위의 소유자 지문 |
+| `CROSSCHECK_VERIFIED_SITES_ORIGIN` | 소유자 신원과 MCP 진입 경계를 검증한 소유자 전용 Site의 정확한 HTTPS Origin |
 | `CROSSCHECK_WORKER_CREDENTIALS` | Worker별 `{token, id, ownerIds}` 항목을 담은 JSON 배열. 각 토큰은 등록 토큰과 같은 형식으로 발급하고, Worker ID와 토큰은 각각 고유해야 해요. |
 | `CROSSCHECK_QUESTION_ENCRYPTION_KEY` | 질문 암호화용 Base64 키. 디코딩한 길이는 32바이트예요. |
 | `CROSSCHECK_RESULT_ENCRYPTION_KEY` | 결과 암호화용 Base64 키. 질문용 키와 별도로 발급한 32바이트 키를 사용해요. |
 
 토큰과 암호화 키는 서버 비밀 바인딩으로 주입해요. 등록, Job 생성, Claim에는 서로 다른 정규 Base64 키 두 개가 필요해요. 완료와 조회는 결과 키를 사용하고, 질문 키와 동일하게 설정된 결과 키는 거부해요. 등록과 Worker에 같은 토큰을 설정하거나 Worker 매핑을 해석할 수 없으면 해당 인증 요청을 거부해요. Worker가 보내는 `OAI-Sites-Authorization`은 Sites 접근 계층용이에요. Gateway는 소유권을 확인할 때 서버가 설정한 역할별 매핑만 사용해요.
 
-Chat 사용자 검증은 `createGateway({ verifyChatIdentity })`에 주입해요. 기본 진입점은 검증기를 주입하지 않아서 `crosscheck`와 `get_crosscheck_result`가 `chat_user_required`를 반환해요. Sites 통합 가이드는 플랫폼이 인증한 MCP 요청에 Site별 `oai-authenticated-user-id`를 제공한다고 안내해요. 이 프로젝트에서는 대상 Site의 `/mcp` 경로가 외부 입력 헤더를 제거하거나 덮어쓰는지, 직접 요청과 서비스 접근 요청에는 인증된 Chat 신원이 부여되지 않는지 아직 확인하지 않았어요. [Sites 호스팅 안내](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites)
+기본 Sites 어댑터는 `CROSSCHECK_VERIFIED_SITES_ORIGIN`에 지정한 소유자 전용 사이트의 `POST /mcp`에서만 동작해요. Sites가 전달한 `oai-authenticated-user-id`를 해당 Origin에 결합한 지문으로 바꾸고, `CROSSCHECK_REGISTRATION_OWNER_ID`와 일치할 때만 Chat 소유자로 처리해요. 앱 서비스 토큰을 들고 온 요청과 신원 또는 설정이 누락된 경우는 차단해요. 운영에서 같은 지문을 Worker의 `ownerIds`에 사용해요. 테스트나 다른 인증 환경에서는 `createGateway({ verifyChatIdentity })`로 검증기를 주입할 수 있어요. [Sites 호스팅 안내](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites)
 
 HTTP JSON은 실제 수신 바이트 수를 제한하고, 잘못된 UTF-8과 이스케이프를 해제했을 때 같은 이름인 중복 키를 거부해요. 본문을 받는 중 연결이 끊기면 읽기를 취소해요. [JSON 상호운용성 규격](https://www.rfc-editor.org/rfc/rfc8259)
 
@@ -57,8 +58,8 @@ node --test gateway/tests/build-sites.test.mjs
 운영 연결에서 확인할 항목이에요.
 
 1. 정식 Site를 소유자 전용으로 설정하고, 인증된 Sites MCP 경로에서 받은 Site별 사용자 ID의 출처를 확인해요. 외부 제공 신원 헤더, 비인증 요청, CLI·Worker 서비스 접근이 Chat 사용자 신원으로 처리되지 않아야 해요.
-2. 확인한 동일 ID를 `CROSSCHECK_REGISTRATION_OWNER_ID`와 Worker 자격 증명의 `ownerIds`에 설정해요. 표시용 이메일과 PoC Site의 ID를 소유자 식별에 사용하지 않아요. 등록 토큰, Worker 토큰, 질문 키와 결과 키는 별도 비밀로 설정해요.
-3. 위 조건을 검증한 뒤 Sites가 인증한 `/mcp` 신원만 반환하는 `verifyChatIdentity` 어댑터를 연결해요. 미확인·누락·불일치는 기존처럼 차단해요.
+2. 확인값을 복호화해 얻은 사이트 범위 지문을 `CROSSCHECK_REGISTRATION_OWNER_ID`와 Worker 자격 증명의 `ownerIds`에 설정해요. 등록 토큰, Worker 토큰, 질문 키와 결과 키는 별도 비밀로 설정해요.
+3. 위 조건을 검증한 뒤 `CROSSCHECK_VERIFIED_SITES_ORIGIN`을 설정하고 Probe 설정을 제거해요. 재배포 이후 소유자의 읽기 전용 호출로 확인해요. 해당 Site의 소유자 전용 접근 정책을 유지해요.
 4. 승인된 정식 Site에서 D1 적용과 예약 정리 호출을 각각 확인해요. 모의 환경을 넘어서는 첫 교차 검증은 별도 모델 호출 승인 뒤 비민감 질문 한 건으로 진행해요.
 
 운영 신원 확인에는 `CROSSCHECK_SITES_PROBE_ID`, `CROSSCHECK_SITES_PROBE_EXPIRES_AT`, 독립적인 `CROSSCHECK_SITES_PROBE_KEY`를 임시로 설정해요. 로그 수집에 의존하지 않도록, 소유자가 정식 플러그인에서 확인 ID로 `get_crosscheck_result`를 호출하면 `identity_probe_receipt`를 암호화해 돌려줘요. 확인값은 Site·Probe ID·유효기간에 결합되며, 원본 사용자 ID·이메일·토큰은 응답과 로그에서 제외돼요. 확인 호출 자체는 권한을 부여하거나 Job을 생성하지 않아요. 운영 어댑터는 만료 전 확인값과 비인증·서비스 인증의 진입 테스트를 확인한 뒤 연결하고, 검증을 마치면 임시 설정을 제거해요. 일반 Chat 도구는 신원 연결 전까지 `chat_user_required`를 반환해요.

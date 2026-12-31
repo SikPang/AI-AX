@@ -5,6 +5,7 @@ import { cleanupExpiredData } from "../cleanup.mjs";
 import { METADATA_TTL_MS } from "../contracts.mjs";
 import gatewayWithoutIdentity, { createGateway } from "../index.mjs";
 import { openSitesProbeReceipt } from "../sites-identity-probe.mjs";
+import { fingerprintSitesIdentity } from "../sites-identity.mjs";
 import { CLAUDE, GPT, receiptFor, successResult } from "./completion-fixture.mjs";
 import { createTestDatabase, randomKey } from "./database-fixture.mjs";
 
@@ -50,9 +51,9 @@ function fixture(t, options) {
   });
 
   function send(path, body, {
-    headers, owner, signal, handler = gateway, bindings = env, method = "POST",
+    headers, owner, signal, handler = gateway, bindings = env, method = "POST", origin = "https://queue.invalid",
   } = {}) {
-    const request = new Request(`https://queue.invalid${path}`, {
+    const request = new Request(`${origin}${path}`, {
       method, signal, headers: { "content-type": "application/json", ...headers },
       body: body === undefined || body instanceof Uint8Array ? body : JSON.stringify(body),
     });
@@ -748,8 +749,65 @@ test("the expiring Sites probe issues an opaque observation without granting acc
     await call(test_question_id, {
       bindings: { ...bindings, CROSSCHECK_SITES_PROBE_KEY: f.env.CROSSCHECK_RESULT_ENCRYPTION_KEY },
     }),
+    await call(test_question_id, {
+      bindings: { ...bindings, CROSSCHECK_VERIFIED_SITES_ORIGIN: origin },
+    }),
   ]) {
     assert.deepEqual(blocked.structuredContent, { status: "chat_user_required" });
   }
   assert.equal(f.calls.length, 0);
+});
+
+test("the activated Sites adapter shares the verified owner with registration and Worker claims", TIME_LIMIT, async (t) => {
+  const f = fixture(t);
+  const origin = "https://gateway.test.chatgpt.site";
+  const headers = { "oai-authenticated-user-id": "fixture-sites-owner" };
+  const owner = await fingerprintSitesIdentity(new Request(origin + "/mcp", { headers }), origin);
+  const worker = f.workers[0];
+  const bindings = {
+    ...f.env,
+    CROSSCHECK_VERIFIED_SITES_ORIGIN: origin,
+    CROSSCHECK_REGISTRATION_OWNER_ID: owner,
+    CROSSCHECK_WORKER_CREDENTIALS: JSON.stringify([
+      { ...worker, ownerIds: [owner] }, { ...f.workers[1], ownerIds: [OTHER] },
+    ]),
+  };
+  const defaults = { origin, bindings, handler: gatewayWithoutIdentity };
+  const registration = await f.send(REGISTRATION, { question: QUESTION, ...GPT }, {
+    ...defaults, headers: { "x-crosscheck-registration-token": f.registerToken },
+  });
+  assert.equal(registration.status, 201);
+  const { test_question_id } = await registration.json();
+  assert.equal(f.sql.prepare("SELECT owner_id FROM question_registrations WHERE id = ?")
+    .get(test_question_id).owner_id, owner);
+
+  const read = (options = {}) => f.call("get_crosscheck_result", { test_question_id }, {
+    ...defaults, headers, ...options,
+  });
+  for (const options of [
+    { headers: {} },
+    { headers: { "oai-authenticated-user-id": OTHER } },
+    { origin: "https://other.test.chatgpt.site" },
+    { headers: { ...headers, "oai-sites-authorization": "Bearer fixture" } },
+    { headers: { ...headers, "x-crosscheck-worker-token": worker.token } },
+    { headers: { ...headers, "x-crosscheck-registration-token": f.registerToken } },
+    { bindings: { ...bindings, CROSSCHECK_VERIFIED_SITES_ORIGIN: undefined } },
+  ]) assert.deepEqual((await read(options)).structuredContent, { status: "chat_user_required" });
+
+  assert.deepEqual((await read()).structuredContent, { status: "job_not_found" });
+  const controller = new AbortController();
+  const reading = nextJobRead(f);
+  const execution = f.call("crosscheck", input(test_question_id), {
+    ...defaults, headers, signal: controller.signal,
+  });
+  await reading;
+  controller.abort();
+  await execution;
+  const claimAs = (token) => f.send(CLAIM, {}, {
+    ...defaults, headers: { "x-crosscheck-worker-token": token, "x-crosscheck-gpt-enabled": "1" },
+  });
+  assert.equal((await claimAs(f.workers[1].token)).status, 204);
+  const claim = await claimAs(worker.token);
+  assert.equal(claim.status, 200);
+  assert.equal((await claim.json()).job_id, storedJob(f, test_question_id).id);
 });

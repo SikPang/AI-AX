@@ -9,6 +9,7 @@ import { handleMcp } from "./mcp.mjs";
 import { createRegistrationService } from "./registrations.mjs";
 import { createResultService } from "./results.mjs";
 import { probeSitesIdentity } from "./sites-identity-probe.mjs";
+import { verifySitesOwner } from "./sites-identity.mjs";
 import { validStorageKeys } from "./storage-cipher.mjs";
 import { MAX_WAIT_MS, runToolCall } from "./wait-for-result.mjs";
 
@@ -100,5 +101,5 @@ export function createGateway({
   };
 }
 
-// Configure a trusted Chat identity adapter before enabling Chat tools.
-export default createGateway();
+// The Sites adapter remains closed until a verified origin and owner are configured.
+export default createGateway({ verifyChatIdentity: verifySitesOwner });

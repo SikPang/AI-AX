@@ -1,4 +1,5 @@
-import { isAuthenticatedId, isWireUuid } from "./contracts.mjs";
+import { isWireUuid } from "./contracts.mjs";
+import { fingerprintSitesIdentity } from "./sites-identity.mjs";
 import { importStorageKey, openBytes, sealBytes } from "./storage-cipher.mjs";
 
 const encoder = new TextEncoder();
@@ -6,19 +7,11 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const PURPOSE = "crosscheck.sites-probe-receipt";
 const MAX_RECEIPT_BYTES = 128;
 
-async function observedFingerprint(request, origin) {
-  const id = request.headers.get("oai-authenticated-user-id");
-  if (!isAuthenticatedId(id) || id.length > 512 || id.includes(",")) return null;
-  const input = encoder.encode(JSON.stringify(["crosscheck-sites-owner-v1", origin, id]));
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
-  return Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 export async function probeSitesIdentity(request, env, tool, args) {
   const id = env.CROSSCHECK_SITES_PROBE_ID;
   const expires = env.CROSSCHECK_SITES_PROBE_EXPIRES_AT;
   const value = env.CROSSCHECK_SITES_PROBE_KEY;
-  if (tool !== "get_crosscheck_result" || !isWireUuid(id) ||
+  if (env.CROSSCHECK_VERIFIED_SITES_ORIGIN || tool !== "get_crosscheck_result" || !isWireUuid(id) ||
       args?.test_question_id !== id || Object.keys(args).length !== 1 ||
       !/^\d{13}$/.test(expires) || Date.now() >= Number(expires) ||
       !value || value === env.CROSSCHECK_QUESTION_ENCRYPTION_KEY ||
@@ -28,7 +21,7 @@ export async function probeSitesIdentity(request, env, tool, args) {
   try {
     const key = await importStorageKey(value);
     const origin = new URL(request.url).origin;
-    const fingerprint = await observedFingerprint(request, origin);
+    const fingerprint = await fingerprintSitesIdentity(request, origin);
     const receipt = await sealBytes(
       key, PURPOSE, [origin, id, expires], encoder.encode(JSON.stringify({ fingerprint })),
     );
