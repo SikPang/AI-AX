@@ -22,7 +22,7 @@
 | B 모델 기본값 변경과 운영 경로 정리 (2027-01-01) | 정식 비공개 Site 버전 8을 배포했어요. 배포 전후 운영 D1의 등록 10건, Job 7건, 실행 결과 7건에서 식별자·모델 설정·상태를 대조했고 일치했어요. MCP 읽기 전용 호출과 Claude 구독 모델 목록의 Sonnet 5.6 `high` 지원을 확인했어요. 새 GPT·Claude 모델의 교차 검증은 모의 Provider에서 실행했어요. |
 | Chat 시작 도구 로컬 검증 (2027-01-01) | `start_crosscheck` → Worker → `crosscheck` → 재조회를 모의 Provider와 SQLite로 확인했어요. 반복·동시 요청의 Job 1개 유지, 초안 없는 조회 거절, 만료 정리를 포함해 Gateway Node 테스트 83개, pytest 553개, Ruff lint·format, `git diff --check`를 통과했어요. 모델 호출은 없었어요. |
 | Chat 시작 도구 운영 확인 (2027-01-01) | 사용자가 정식 Site에 배포한 뒤 새 일반 Chat에서 `17 곱하기 23에 9를 더한 값`을 묻는 질문을 실행했어요. 전달받은 최종 답변에는 Claude Sonnet 5.6의 교차 검증 결과와 A·B의 400 일치가 표시됐고, 확인 시점의 Worker 로그에는 경고가 없었어요. 도구 호출 순서, 승인 화면, Job ID·Execution ID, D1 기록, 배포 버전 번호는 확인하지 않았어요. 이 질문에서는 GPT와 웹 검색을 실행하지 않았어요. |
-| Chat 시작 도구 웹 검색 확인 (2027-01-01) | 일반 Chat에서 웹 검색을 허용해 Python 3.14 t-string의 PEP 번호를 물었어요. 전달받은 최종 답변에는 Claude Sonnet 5.6이 웹 검색을 켜고 `peps.python.org`와 `docs.python.org` 페이지를 열어 A와 같은 PEP 750을 답했다고 표시됐어요. Worker 로그에는 경고가 없었어요. 화면에는 플러그인 표시 하나만 떠서 개별 도구 호출을 보지 못했고, Job ID·Execution ID와 D1 기록은 확인하지 않았어요. 조회 대상을 `python.org`로 좁힌 질문이어서 일반 주제의 웹 검색은 확인하지 않았어요. |\n| 정량 품질 비교 | 사전 등록 12문항, 실측 미실행 |
+| Chat 시작 도구 웹 검색 확인 (2027-01-01) | 일반 Chat에서 웹 검색을 허용해 Python 3.14 t-string의 PEP 번호를 물었어요. 전달받은 최종 답변에는 Claude Sonnet 5.6이 웹 검색을 켜고 `peps.python.org`와 `docs.python.org` 페이지를 열어 A와 같은 PEP 750을 답했다고 표시됐어요. Worker 로그에는 경고가 없었어요. 화면에는 플러그인 표시 하나만 떴어요. 이어서 ChatGPT가 인용한 도구 응답에서 Job ID `55cc52b6-292c-8d50-80ba-d004ba06d72b`, Execution ID `ded117cd-0e6f-4d4f-a2b4-84e52dea99b3`, 완료된 `WebSearch` 1회와 `WebFetch` 2회를 확인했어요. Job ID의 UUID 버전 8은 `start_crosscheck`가 파생한 값의 형식이에요. 근거 검증 상태는 `not_verified_by_worker`이고, D1 기록은 대조하지 않았어요. 조회 대상을 `python.org`로 좁힌 질문이어서 일반 주제의 웹 검색은 확인하지 않았어요. |\n| 정량 품질 비교 | 사전 등록 12문항, 실측 미실행 |
 
 ## 정식 GPT 운영 실행 분석
 
@@ -52,4 +52,4 @@ PoC와 정식 Provider를 같은 Claude Code 2.1.345 및 로컬 모의 응답으
 
 Day 7 검토 기록은 [Day 7 코드 리뷰](../learning/week2-day7.md)에 있어요.
 
-병렬 배포의 일반 Chat 결과 반환은 Claude 한 건을 최종 답변으로 확인했어요. 같은 건의 도구 상세·운영 D1 대조와 GPT 재검증은 미완료 상태예요. 비교 품질 평가의 사전 등록 문항과 채점 기준은 [추가 평가 기록](additional/README.md)에 있어요.
+병렬 배포의 일반 Chat 결과 반환은 Claude로 확인했고, 웹 검색 건은 도구 응답의 식별자까지 확인했어요. 운영 D1 대조와 GPT 재검증은 미완료 상태예요. 비교 품질 평가의 사전 등록 문항과 채점 기준은 [추가 평가 기록](additional/README.md)에 있어요.

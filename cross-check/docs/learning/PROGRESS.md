@@ -19,7 +19,7 @@
 | Sites 만료 정리 | 질문 등록 성공 뒤 기존 정리 배치 실행 | 운영 D1에서 만료 암호문 제거와 유효한 메타데이터·신규 등록 보존 확인 |
 | A·B 병렬 실행 | 등록에서 B Job을 생성하고, MCP에서 원문 검증 후 동일 Job 조회 | 정식 Site 버전 7 배포, 등록 프로토콜 2 연결 확인, 병렬 배포의 Claude 일반 Chat 최종 답변 확인, GPT 재검증 미완료 |
 | B 모델 기본값과 운영 경로 정리 | 기본 Claude Sonnet 5.6 `high`, GPT 선택 시 GPT-6.2 Sol `high` | 정식 비공개 Site 버전 8 배포, 기존 D1 등록·Job·결과 보존 확인 |
-| Chat에서 시작하기 | `start_crosscheck`로 `@CrossCheck` 질문에서 B Job 생성, 요청 식별자 멱등 처리 | 운영 배포, 일반 Chat의 Claude 최종 답변 확인. `python.org` 웹 검색 한 건 확인. 도구 상세·D1 대조, GPT·일반 주제 웹 검색 미확인 |
+| Chat에서 시작하기 | `start_crosscheck`로 `@CrossCheck` 질문에서 B Job 생성, 요청 식별자 멱등 처리 | 운영 배포, 일반 Chat의 Claude 최종 답변 확인. `python.org` 웹 검색 한 건 확인. 웹 검색 건의 도구 응답 식별자 확인. D1 대조, GPT·일반 주제 웹 검색 미확인 |
 
 ## 구성 요소별 구현
 
