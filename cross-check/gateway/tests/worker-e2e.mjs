@@ -35,17 +35,18 @@ function send({ path, body, headers, identity }) {
 }
 
 async function dispatch(message) {
-  if (message.action === "start_crosscheck") {
+  if (message.action === "start_result_wait") {
     assert.equal(waiting, undefined);
-    const queued = Promise.withResolvers();
-    hooks.after = (statement, row) => {
-      if (statement.includes("INSERT INTO jobs") && row) queued.resolve(row);
-      return row;
+    const started = Promise.withResolvers();
+    hooks.before = (statement) => {
+      if (!statement.includes("AS result_available")) return;
+      hooks.before = () => {};
+      started.resolve({ waiting: true });
     };
     waiting = send(message);
     return Promise.race([
-      queued.promise,
-      waiting.then(() => { throw new Error("MCP request finished before creating a Job"); }),
+      started.promise,
+      waiting.then(() => { throw new Error("MCP request finished before reading its existing Job"); }),
     ]);
   }
   if (message.action === "inspect") {
@@ -56,7 +57,7 @@ async function dispatch(message) {
       resultEnvelope: sql.prepare("SELECT result_ciphertext FROM job_results").get().result_ciphertext,
     };
   }
-  const response = await (message.action === "finish_crosscheck" ? waiting : send(message));
+  const response = await (message.action === "finish_result_wait" ? waiting : send(message));
   return { status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() };
 }
 

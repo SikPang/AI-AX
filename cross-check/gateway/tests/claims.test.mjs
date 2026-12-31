@@ -10,7 +10,6 @@ const OTHER_OWNER = "owner-2";
 const WORKER = { id: "worker-1", ownerIds: [OWNER] };
 const OTHER_WORKER = { id: "worker-2", ownerIds: [OWNER] };
 const QUESTION = "\uFEFF  등록 원문\r\ncafe\u0301 😀  ";
-const DRAFT = "합성 A 최초 답변";
 const GPT = { provider: "gpt", model: "gpt-6.1-sol", reasoning_effort: "medium", web_search: false };
 const CLAUDE = { provider: "claude", model: "claude-sonnet-5-5", reasoning_effort: "high", web_search: true };
 
@@ -25,16 +24,10 @@ function fixture(t, databaseOptions) {
     "SELECT question_ciphertext FROM question_registrations WHERE id = ?",
   ).get(id).question_ciphertext;
 
-  async function enqueue({ owner = OWNER, options = GPT, question = QUESTION, beforeCreate } = {}) {
+  async function enqueue({ owner = OWNER, options = GPT, question = QUESTION } = {}) {
     const registered = await registration.registerQuestion(owner, { question, ...options });
     assert.equal(registered.status, "registered");
-    if (beforeCreate) beforeCreate(registered);
-    const registrationId = registered.test_question_id;
-    const { status, job_id } = await registration.createJob(owner, {
-      test_question_id: registrationId, question, context: "", initial_answer: DRAFT, ...options,
-    });
-    assert.equal(status, "queued");
-    return { id: job_id, registrationId, expiresAt: Date.parse(registered.expires_at) };
+    return { id: registered.job_id, registrationId: registered.test_question_id };
   }
 
   return { claimJob, workerApi, enqueue, sql, clock, calls, hooks, job, storedQuestion };
@@ -128,7 +121,7 @@ test("returns exactly the Day 7 JSON with verbatim text and the DB-clock deliver
   assert.match(job.claim_id, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
   assert.equal(job.claimed_at, START_TIME + 100);
   assert.equal(f.storedQuestion(queued.registrationId), null);
-  assert.ok(f.calls.every(({ args }) => !args.includes(QUESTION) && !args.includes(DRAFT)));
+  assert.ok(f.calls.every(({ args }) => !args.includes(QUESTION)));
 });
 
 test("simultaneous Workers yield exactly one claimed Job", { timeout: 5000 }, async (t) => {
@@ -151,7 +144,7 @@ test("simultaneous Workers yield exactly one claimed Job", { timeout: 5000 }, as
   await expectNoJob(responses[1 - winner]);
 });
 
-test("ignores the pickup boundary but honors queued Jobs after registration expiry", async (t) => {
+test("does not claim a Job at the pickup deadline", async (t) => {
   const f = fixture(t);
   const stale = await f.enqueue();
   f.clock.now += 12_000;
@@ -159,12 +152,6 @@ test("ignores the pickup boundary but honors queued Jobs after registration expi
   assert.equal(f.job(stale.id).state, "queued");
   assert.equal(f.job(stale.id).claim_id, null);
 
-  const queued = await f.enqueue({ beforeCreate: ({ expires_at }) => { f.clock.now = Date.parse(expires_at) - 1; } });
-  f.clock.now = queued.expiresAt;
-  const response = await f.claimJob(WORKER, ["gpt"]);
-  assert.equal(response.status, 200);
-  assert.equal((await response.json()).job_id, queued.id);
-  assert.equal(f.job(queued.id).claimed_at, queued.expiresAt);
 });
 
 test("does not hand off a Job whose execution deadline passes during decryption", async (t) => {

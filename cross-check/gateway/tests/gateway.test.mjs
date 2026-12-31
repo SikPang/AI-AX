@@ -30,7 +30,9 @@ function fixture(t, options) {
   const database = createTestDatabase(t);
   const { db, sql } = database;
   const identities = new WeakMap();
+  const receipts = new Map();
   const registerToken = token();
+  const registerHeaders = { "x-crosscheck-registration-token": registerToken, "x-crosscheck-registration-version": "2" };
   const workers = [
     { token: token(), id: "worker-1", ownerIds: [OWNER] },
     { token: token(), id: "worker-2", ownerIds: [OWNER] },
@@ -79,7 +81,7 @@ function fixture(t, options) {
 
   async function register(options = GPT, ctx) {
     const response = await send(REGISTRATION, { question: QUESTION, ...options }, {
-      headers: { "x-crosscheck-registration-token": registerToken },
+      headers: registerHeaders,
       ctx,
     });
     assert.equal(response.status, 201);
@@ -87,6 +89,7 @@ function fixture(t, options) {
     const registered = await response.json();
     assert.equal(registered.status, "registered");
     assert.ok(Number.isFinite(Date.parse(registered.expires_at)));
+    receipts.set(registered.test_question_id, registered);
     return registered.test_question_id;
   }
 
@@ -102,11 +105,14 @@ function fixture(t, options) {
   }
 
   const countJobs = () => sql.prepare("SELECT count(*) AS count FROM jobs").get().count;
-  return { ...database, send, rpc, call, register, worker, countJobs, env, registerToken, workers };
+  return {
+    ...database, send, rpc, call, register, worker, countJobs, env, registerToken, registerHeaders, workers,
+    input: (id, options) => crosscheckInput(receipts.get(id), options),
+  };
 }
 
-function input(id, options = GPT) {
-  return { test_question_id: id, question: QUESTION, context: "", initial_answer: DRAFT, ...options };
+function crosscheckInput({ test_question_id, registration_receipt }, options = GPT) {
+  return { test_question_id, registration_receipt, question: QUESTION, context: "", initial_answer: DRAFT, ...options };
 }
 
 function nextJobRead(f, pause) {
@@ -133,13 +139,6 @@ for (const [name, options, result] of [
   test(`HTTP and MCP round trip for ${name}`, TIME_LIMIT, async (t) => {
     const f = fixture(t);
     const id = await f.register(options);
-    const reading = nextJobRead(f);
-    const response = f.call("crosscheck", input(id, options), {
-      owner: OWNER,
-      headers: { ...MODERN_HEADERS, "mcp-method": "tools/call", "mcp-name": "crosscheck" },
-    });
-    await reading;
-
     const other = await f.worker(CLAIM, {}, { index: 2, provider: options.provider, headers: { "x-owner-id": OWNER } });
     assert.equal(other.status, 204);
     assert.equal(await other.text(), "");
@@ -163,6 +162,12 @@ for (const [name, options, result] of [
       .get(id).question_ciphertext, null);
     assert.ok(f.calls.every(({ args }) => !args.includes(DRAFT) && !args.includes(QUESTION)));
     assert.equal((await f.worker(CLAIM, {}, { provider: options.provider })).status, 204);
+    const reading = nextJobRead(f);
+    const response = f.call("crosscheck", f.input(id, options), {
+      owner: OWNER,
+      headers: { ...MODERN_HEADERS, "mcp-method": "tools/call", "mcp-name": "crosscheck" },
+    });
+    await reading;
 
     f.clock.now += 500;
     const receipt = receiptFor(job.id, result);
@@ -197,8 +202,7 @@ for (const [name, options, result] of [
     assert.deepEqual(f.sql.prepare("SELECT * FROM job_results").get(), saved);
     assert.deepEqual((await f.call("get_crosscheck_result", recoverArgs, { owner: OTHER })).structuredContent,
       { status: "job_not_found" });
-    assert.deepEqual((await f.call("crosscheck", input(id, options), { owner: OWNER })).structuredContent,
-      { status: "test_question_already_used", job_id: claim.job_id });
+    assert.deepEqual((await f.call("crosscheck", f.input(id, options), { owner: OWNER })).structuredContent, expected);
     assert.equal(f.countJobs(), 1);
   });
 }
@@ -206,7 +210,7 @@ for (const [name, options, result] of [
 test("registration, Worker and Chat identities are isolated and fail closed", TIME_LIMIT, async (t) => {
   const f = fixture(t);
   const workingToken = f.workers[0].token;
-  const registrationHeaders = { "x-crosscheck-registration-token": f.registerToken };
+  const registrationHeaders = f.registerHeaders;
   const workerHeaders = { "x-crosscheck-worker-token": workingToken };
   const spoof = { "oai-authenticated-user-id": OWNER, "oai-sites-authorization": "Bearer fake" };
   await status(await f.send(REGISTRATION, { question: QUESTION }, { headers: { ...spoof, ...workerHeaders } }),
@@ -218,11 +222,14 @@ test("registration, Worker and Chat identities are isolated and fail closed", TI
   await status(await f.send(REGISTRATION, { question: QUESTION, owner_id: OTHER }, {
     headers: { ...registrationHeaders, "oai-authenticated-user-id": OTHER },
   }), 400, "invalid_arguments");
+  await status(await f.send(REGISTRATION, { question: QUESTION }, {
+    headers: { "x-crosscheck-registration-token": f.registerToken },
+  }), 409, "registration_version_required");
   await status(await f.worker(CLAIM, { worker_id: f.workers[1].id, owner_ids: [OTHER] }), 400, "invalid_arguments");
   assert.equal(f.calls.length, 0);
 
   const id = await f.register();
-  const args = input(id);
+  const args = f.input(id);
   assert.deepEqual((await f.call("crosscheck", args, {
     headers: { ...spoof, ...registrationHeaders, ...workerHeaders },
   })).structuredContent, { status: "chat_user_required" });
@@ -236,7 +243,7 @@ test("registration, Worker and Chat identities are isolated and fail closed", TI
     { status: "test_question_not_found" });
   assert.deepEqual((await f.call("crosscheck", { ...args, user_id: OWNER }, { owner: OWNER })).structuredContent,
     { status: "invalid_arguments" });
-  assert.equal(f.countJobs(), 0);
+  assert.equal(f.countJobs(), 1);
 
   const conflicting = {
     ...f.env,
@@ -288,9 +295,9 @@ test("MCP negotiation, routing and request validation keep the queue private", T
 
   const id = await f.register();
   assert.equal((await f.rpc("tools/call", {
-    name: "crosscheck", arguments: input(id),
+    name: "crosscheck", arguments: f.input(id),
   }, { notification: true, owner: OWNER })).status, 202);
-  assert.equal(f.countJobs(), 0);
+  assert.equal(f.countJobs(), 1);
 });
 
 test("cancelling a blocked MCP response preserves a committed result for recovery", TIME_LIMIT, async (t) => {
@@ -300,7 +307,7 @@ test("cancelling a blocked MCP response preserves a committed result for recover
   const blocked = Promise.withResolvers();
   t.after(blocked.resolve);
   const reading = nextJobRead(f, blocked.promise);
-  const cancelled = f.call("crosscheck", input(id), { owner: OWNER, signal: controller.signal });
+  const cancelled = f.call("crosscheck", f.input(id), { owner: OWNER, signal: controller.signal });
   await reading;
 
   const claim = await (await f.worker(CLAIM, {})).json();
@@ -321,7 +328,7 @@ test("server and caller time limits stop waiting on pending SQLite queries", TIM
   const blocked = Promise.withResolvers();
   t.after(blocked.resolve);
   const reading = nextJobRead(f, blocked.promise);
-  const pending = f.call("crosscheck", input(id), { owner: OWNER });
+  const pending = f.call("crosscheck", f.input(id), { owner: OWNER });
   await reading;
   const result = (await pending).structuredContent;
   assert.equal(result.status, "mcp_wait_timeout");
@@ -331,14 +338,15 @@ test("server and caller time limits stop waiting on pending SQLite queries", TIM
   const id2 = await f.register();
   const controller = new AbortController();
   controller.abort();
-  assert.equal((await f.rpc("tools/call", { name: "crosscheck", arguments: input(id2) },
+  assert.equal((await f.rpc("tools/call", { name: "crosscheck", arguments: f.input(id2) },
     { owner: OWNER, signal: controller.signal })).status, 400);
-  assert.equal(f.countJobs(), 1);
+  assert.equal(f.countJobs(), 2);
 });
 
-test("cancellation during registration verification prevents a fresh Job insert", TIME_LIMIT, async (t) => {
+test("cancellation during receipt verification leaves the existing Job queued", TIME_LIMIT, async (t) => {
   const f = fixture(t);
   const id = await f.register();
+  const before = f.calls.length;
   const controller = new AbortController();
   const blocked = Promise.withResolvers();
   t.after(blocked.resolve);
@@ -354,15 +362,16 @@ test("cancellation during registration verification prevents a fresh Job insert"
     return row;
   };
 
-  const cancelled = f.call("crosscheck", input(id), { owner: OWNER, signal: controller.signal });
+  const cancelled = f.call("crosscheck", f.input(id), { owner: OWNER, signal: controller.signal });
   await reading.promise;
   controller.abort();
   assert.deepEqual((await cancelled).structuredContent, { status: "request_closed" });
   blocked.resolve();
   await completed.promise;
   await new Promise(setImmediate);
-  assert.equal(f.countJobs(), 0);
-  assert.ok(f.calls.every(({ statement }) => !statement.includes("INSERT INTO jobs")));
+  assert.equal(f.countJobs(), 1);
+  assert.equal(storedJob(f, id).state, "queued");
+  assert.ok(f.calls.slice(before).every(({ statement }) => !statement.includes("INSERT INTO jobs")));
 });
 
 test("expired pickup and execution budgets surface the result service's terminal statuses", TIME_LIMIT, async (t) => {
@@ -372,7 +381,7 @@ test("expired pickup and execution budgets surface the result service's terminal
     const permitRead = Promise.withResolvers();
     t.after(permitRead.resolve);
     const reading = nextJobRead(f, permitRead.promise);
-    const response = f.call("crosscheck", input(id), { owner: OWNER });
+    const response = f.call("crosscheck", f.input(id), { owner: OWNER });
     await reading;
     const job = f.sql.prepare("SELECT * FROM jobs WHERE registration_id = ?").get(id);
     if (shouldClaim) assert.equal((await f.worker(CLAIM, {})).status, 200);
@@ -393,20 +402,10 @@ function storedJob(f, registrationId) {
   return f.sql.prepare("SELECT * FROM jobs WHERE registration_id = ?").get(registrationId);
 }
 
-async function enqueue(f, id) {
-  const controller = new AbortController();
-  const reading = nextJobRead(f);
-  const pending = f.call("crosscheck", input(id), { owner: OWNER, signal: controller.signal });
-  await reading;
-  controller.abort();
-  assert.equal((await pending).structuredContent.status, "request_closed");
-  return storedJob(f, id);
-}
-
 test("only the owner can explicitly cancel and only the claiming Worker can read the status", TIME_LIMIT, async (t) => {
   const f = fixture(t);
   const id = await f.register();
-  const job = await enqueue(f, id);
+  const job = storedJob(f, id);
   const get = (path, index) => f.worker(path, { job_id: job.id }, { index });
   await status(await f.send(CANCEL, { test_question_id: id }, {
     headers: { "x-crosscheck-worker-token": f.workers[0].token, "oai-authenticated-user-id": OWNER },
@@ -443,7 +442,7 @@ test("only the owner can explicitly cancel and only the claiming Worker can read
     .structuredContent.status, "request_closed");
 
   const queuedId = await f.register();
-  const queued = await enqueue(f, queuedId);
+  const queued = storedJob(f, queuedId);
   assert.ok(f.sql.prepare("SELECT question_ciphertext FROM question_registrations WHERE id = ?").get(queuedId)
     .question_ciphertext);
   await status(await cancel(f, queuedId), 200, { job_id: queued.id, state: "cancelled" });
@@ -458,7 +457,7 @@ for (const completionFirst of [true, false]) {
     TIME_LIMIT, async (t) => {
       const f = fixture(t);
       const id = await f.register();
-      const job = await enqueue(f, id);
+      const job = storedJob(f, id);
       assert.equal((await f.worker(CLAIM, {})).status, 200);
       const receipt = receiptFor(job.id);
       const blocked = Promise.withResolvers();
@@ -500,7 +499,7 @@ test("successful registration returns before cleanup and preserves unexpired row
     async function completeAt(at) {
       f.clock.now = at;
       const { test_question_id: id } = await registration.registerQuestion(OWNER, { question: QUESTION, ...GPT });
-      const job = await enqueue(f, id);
+      const job = storedJob(f, id);
       assert.equal((await f.worker(CLAIM, {})).status, 200);
       await status(await f.worker(COMPLETE, receiptFor(job.id)), 200, "completed");
       return { id, jobId: job.id };
@@ -547,13 +546,13 @@ test("rejected registrations and repeated Worker claims do not trigger cleanup",
     const ctx = { waitUntil: (task) => pending.push(task) };
     await status(await f.send(REGISTRATION, { question: QUESTION }, { ctx }), 401, "unauthorized");
     await status(await f.send(REGISTRATION, { question: "" }, {
-      headers: { "x-crosscheck-registration-token": f.registerToken }, ctx,
+    headers: f.registerHeaders, ctx,
     }), 400, "invalid_arguments");
     f.hooks.before = (statement) => {
       if (statement.includes("INSERT INTO question_registrations")) throw new Error("registration write failed");
     };
     await status(await f.send(REGISTRATION, { question: QUESTION }, {
-      headers: { "x-crosscheck-registration-token": f.registerToken }, ctx,
+    headers: f.registerHeaders, ctx,
     }), 503, "queue_unavailable");
     f.hooks.before = () => {};
     for (let i = 0; i < 2; i += 1) {
@@ -589,12 +588,16 @@ test("cleanup failure leaves the registration successful",
 test("cleanup honors registration and pickup boundaries, then reaps overdue metadata at its original cutoff",
   TIME_LIMIT, async (t) => {
     const f = fixture(t);
-    const unused = await f.register();
-    const late = await f.register();
     const registration = (id) => f.sql.prepare("SELECT * FROM question_registrations WHERE id = ?").get(id);
-    const originalExpiry = registration(late).expires_at;
+    // Registrations made before registration began queueing Jobs can still exist.
+    const unused = crypto.randomUUID();
+    f.sql.prepare(`INSERT INTO question_registrations
+      (id, owner_id, question_ciphertext, provider, model, reasoning_effort, web_search, registered_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(unused, OWNER, "legacy-envelope", GPT.provider, GPT.model, GPT.reasoning_effort, 0, f.clock.now);
+    const originalExpiry = registration(unused).expires_at;
     f.clock.now = originalExpiry - 1;
-    const job = await enqueue(f, late);
+    const late = await f.register();
+    const job = storedJob(f, late);
     await cleanupExpiredData(f.db);
     assert.ok(registration(unused).question_ciphertext);
     f.clock.now = originalExpiry;
@@ -620,6 +623,9 @@ test("cleanup honors registration and pickup boundaries, then reaps overdue meta
     f.clock.now += 1;
     await cleanupExpiredData(f.db);
     assert.equal(storedJob(f, late), undefined);
+    assert.equal(registration(late).question_ciphertext, null);
+    f.clock.now = registration(late).expires_at + METADATA_TTL_MS;
+    await cleanupExpiredData(f.db);
     assert.equal(registration(late), undefined);
     assert.deepEqual(f.sql.prepare("PRAGMA foreign_key_check").all(), []);
   });
@@ -627,7 +633,7 @@ test("cleanup honors registration and pickup boundaries, then reaps overdue meta
 test("cleanup uses the claimed Job deadline even when invoked long after timeout", TIME_LIMIT, async (t) => {
   const f = fixture(t);
   const id = await f.register();
-  const job = await enqueue(f, id);
+  const job = storedJob(f, id);
   assert.equal((await f.worker(CLAIM, {})).status, 200);
   f.clock.now = job.deadline_at - 1;
   await cleanupExpiredData(f.db);
@@ -655,7 +661,7 @@ test("cleanup erases completed payloads at ten minutes and cascades receipts at 
   TIME_LIMIT, async (t) => {
     const f = fixture(t);
     const id = await f.register();
-    const job = await enqueue(f, id);
+    const job = storedJob(f, id);
     assert.equal((await f.worker(CLAIM, {})).status, 200);
     const receipt = receiptFor(job.id);
     await status(await f.worker(COMPLETE, receipt), 200, "completed");
@@ -675,7 +681,7 @@ test("cleanup erases completed payloads at ten minutes and cascades receipts at 
     f.clock.now = original.committed_at + METADATA_TTL_MS;
     await status(await f.worker(COMPLETE, receipt), 409, "result_rejected");
     await status(await cancel(f, id), 404, "job_not_found");
-    const retry = await f.call("crosscheck", input(id), { owner: OWNER });
+    const retry = await f.call("crosscheck", f.input(id), { owner: OWNER });
     assert.equal(retry.structuredContent.status, "test_question_expired");
     assert.ok(saved());
     await cleanupExpiredData(f.db);
@@ -688,7 +694,7 @@ test("cleanup erases completed payloads at ten minutes and cascades receipts at 
 test("a cancel committed during claim handoff prevents the question from reaching the Worker", TIME_LIMIT, async (t) => {
   const f = fixture(t);
   const id = await f.register();
-  const job = await enqueue(f, id);
+  const job = storedJob(f, id);
   const reached = Promise.withResolvers();
   const release = Promise.withResolvers();
   t.after(release.resolve);
@@ -715,7 +721,7 @@ test("a cancel committed during claim handoff prevents the question from reachin
 test("a first cleanup after the retention cutoff deletes overdue Jobs in the same run", TIME_LIMIT, async (t) => {
   const f = fixture(t);
   const id = await f.register();
-  const job = await enqueue(f, id);
+  const job = storedJob(f, id);
   f.clock.now = job.claim_by + METADATA_TTL_MS;
   await status(await cancel(f, id), 404, "job_not_found");
   assert.equal(storedJob(f, id).state, "queued");
@@ -728,21 +734,21 @@ test("a first cleanup after the retention cutoff deletes overdue Jobs in the sam
 test("a bad storage key pair cannot create or take work; recovery uses its dedicated result key", TIME_LIMIT, async (t) => {
   const f = fixture(t);
   const id = await f.register();
-  const args = input(id);
+  const args = f.input(id);
   const misconfigured = { ...f.env, CROSSCHECK_RESULT_ENCRYPTION_KEY: f.env.CROSSCHECK_QUESTION_ENCRYPTION_KEY };
   const otherMisconfigurations = [
     { ...f.env, CROSSCHECK_RESULT_ENCRYPTION_KEY: undefined },
     { ...f.env, CROSSCHECK_RESULT_ENCRYPTION_KEY: "A".repeat(42) + "B=" },
   ];
-  const headers = { "x-crosscheck-registration-token": f.registerToken };
+  const headers = f.registerHeaders;
   const workerHeaders = { "x-crosscheck-worker-token": f.workers[0].token, "x-crosscheck-gpt-enabled": "1" };
   for (const bindings of [misconfigured, ...otherMisconfigurations]) {
     await status(await f.send(REGISTRATION, { question: QUESTION }, { headers, bindings }), 503, "queue_unavailable");
     const call = await f.call("crosscheck", args, { owner: OWNER, bindings });
     assert.deepEqual(call.structuredContent, { status: "queue_unavailable" });
   }
-  assert.equal(f.countJobs(), 0);
-  const job = await enqueue(f, id);
+  assert.equal(f.countJobs(), 1);
+  const job = storedJob(f, id);
   await status(await f.send(CLAIM, {}, { headers: workerHeaders, bindings: misconfigured }), 503, "queue_unavailable");
   assert.equal(storedJob(f, id).state, "queued");
   assert.equal((await f.worker(CLAIM, {})).status, 200);
@@ -765,7 +771,7 @@ test("an MCP wait can expire with a live claim and the same Job can still finish
   const f = fixture(t, { waitTimeoutMs: 300 });
   const id = await f.register();
   const reading = nextJobRead(f);
-  const response = f.call("crosscheck", input(id), { owner: OWNER });
+  const response = f.call("crosscheck", f.input(id), { owner: OWNER });
   await reading;
   const claim = await (await f.worker(CLAIM, {})).json();
   const expired = (await response).structuredContent;
@@ -782,7 +788,7 @@ test("an MCP wait can expire with a live claim and the same Job can still finish
 test("a completion in progress cannot defeat the execution deadline and cleanup", TIME_LIMIT, async (t) => {
   const f = fixture(t);
   const id = await f.register();
-  const job = await enqueue(f, id);
+  const job = storedJob(f, id);
   assert.equal((await f.worker(CLAIM, {})).status, 200);
   const reached = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -870,10 +876,11 @@ test("the activated Sites adapter shares the verified owner with registration an
   };
   const defaults = { origin, bindings, handler: gatewayWithoutIdentity };
   const registration = await f.send(REGISTRATION, { question: QUESTION, ...GPT }, {
-    ...defaults, headers: { "x-crosscheck-registration-token": f.registerToken },
+    ...defaults, headers: f.registerHeaders,
   });
   assert.equal(registration.status, 201);
-  const { test_question_id } = await registration.json();
+  const registered = await registration.json();
+  const { test_question_id } = registered;
   assert.equal(f.sql.prepare("SELECT owner_id FROM question_registrations WHERE id = ?")
     .get(test_question_id).owner_id, owner);
 
@@ -890,10 +897,10 @@ test("the activated Sites adapter shares the verified owner with registration an
     { bindings: { ...bindings, CROSSCHECK_VERIFIED_SITES_ORIGIN: undefined } },
   ]) assert.deepEqual((await read(options)).structuredContent, { status: "chat_user_required" });
 
-  assert.deepEqual((await read()).structuredContent, { status: "job_not_found" });
+  assert.equal((await read()).structuredContent.status, "queued");
   const controller = new AbortController();
   const reading = nextJobRead(f);
-  const execution = f.call("crosscheck", input(test_question_id), {
+  const execution = f.call("crosscheck", crosscheckInput(registered), {
     ...defaults, headers, signal: controller.signal,
   });
   await reading;

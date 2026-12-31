@@ -51,6 +51,7 @@ test("Sites artifact loads the Gateway and applies journaled SQL one statement a
   }), env);
   const answer = await call("/owner/test-questions", { question: "로컬 패키지 확인" }, {
     "x-crosscheck-registration-token": token,
+    "x-crosscheck-registration-version": "2",
   });
   assert.equal(answer.status, 201);
   assert.equal((await answer.json()).status, "registered");

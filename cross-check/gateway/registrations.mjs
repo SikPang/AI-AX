@@ -2,35 +2,44 @@ import {
   DB_NOW_MS, EXECUTION_AND_RETURN_MS, MAX_DRAFT_BYTES, PICKUP_MS, REASONING_EFFORTS, VISIBLE_JOB,
   isAuthenticatedId, isWireUuid, modelForProvider, validText,
 } from "./contracts.mjs";
-import { MAX_QUESTION_BYTES, importQuestionKey, openQuestion, sealQuestion } from "./question-cipher.mjs";
+import {
+  MAX_QUESTION_BYTES, MAX_REGISTRATION_RECEIPT_BYTES, importQuestionKey, sealQuestion,
+  sealRegistrationReceipt, verifyRegistrationReceipt,
+} from "./question-cipher.mjs";
 
 const OPTION_FIELDS = ["provider", "model", "reasoning_effort", "web_search"];
 const REGISTRATION_FIELDS = ["question", ...OPTION_FIELDS];
-const CROSSCHECK_FIELDS = ["test_question_id", "question", "context", "initial_answer", ...OPTION_FIELDS];
+const CROSSCHECK_FIELDS = ["test_question_id", "registration_receipt", "question", "context", "initial_answer", ...OPTION_FIELDS];
 const MAX_PENDING = 4;
 
 const FIND_REGISTRATION = `
     WITH clock(now_ms) AS (SELECT ${DB_NOW_MS})
-    SELECT r.id, r.owner_id, r.question_ciphertext, r.provider, r.model,
+    SELECT r.id, r.owner_id, r.provider, r.model,
            r.reasoning_effort, r.web_search, r.registered_at, r.expires_at,
            j.id AS job_id, clock.now_ms AS observed_at
     FROM question_registrations AS r CROSS JOIN clock
     LEFT JOIN jobs AS j ON j.registration_id = r.id AND ${VISIBLE_JOB}
     WHERE r.id = ? AND r.owner_id = ?`;
 
-// The INSERT consumes the registration through jobs.registration_id. Keep the
-// encrypted question available for the later claim, and recheck eligibility in SQL.
+// Admission and enqueue commit in one D1 batch. The second statement only
+// selects the exact encrypted row prepared for this registration.
+const INSERT_REGISTRATION = `
+    WITH clock(now_ms) AS (SELECT ${DB_NOW_MS})
+    INSERT INTO question_registrations (
+        id, owner_id, question_ciphertext, provider, model, reasoning_effort, web_search, registered_at
+    )
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM clock
+    WHERE (SELECT COUNT(*) FROM jobs
+           WHERE (state = 'queued' AND claim_by > clock.now_ms)
+              OR (state = 'claimed' AND deadline_at > clock.now_ms)) < ?9
+    RETURNING expires_at`;
+
 const INSERT_JOB = `
     WITH clock(now_ms) AS (SELECT ${DB_NOW_MS})
     INSERT INTO jobs (id, registration_id, owner_id, provider, queued_at, claim_by, deadline_at)
-    SELECT ?1, r.id, r.owner_id, r.provider, clock.now_ms, clock.now_ms + ?5, clock.now_ms + ?5 + ?6
+    SELECT ?1, r.id, r.owner_id, r.provider, clock.now_ms, clock.now_ms + ?4, clock.now_ms + ?4 + ?5
     FROM question_registrations AS r CROSS JOIN clock
-    WHERE r.id = ?2 AND r.owner_id = ?3
-      AND r.registered_at <= clock.now_ms AND clock.now_ms < r.expires_at AND r.question_ciphertext = ?4
-      AND NOT EXISTS (SELECT 1 FROM jobs WHERE registration_id = r.id)
-      AND (SELECT COUNT(*) FROM jobs
-           WHERE (state = 'queued' AND claim_by > clock.now_ms)
-              OR (state = 'claimed' AND deadline_at > clock.now_ms)) < ?7
+    WHERE r.id = ?2 AND r.question_ciphertext = ?3
     RETURNING id AS job_id`;
 
 function isRecord(value) {
@@ -57,17 +66,6 @@ function normalizeForDraftMatch(text) {
   return text.normalize("NFKC").toUpperCase().toLowerCase().replace(/[\p{White_Space}\uFEFF]+/gu, " ").trim();
 }
 
-function registrationStatus(row) {
-  if (!row) return { status: "test_question_not_found" };
-  if (row.job_id !== null) return { status: "test_question_already_used", job_id: row.job_id };
-  if (!Number.isSafeInteger(row.observed_at)) return { status: "queue_unavailable" };
-  if (row.expires_at <= row.observed_at) return { status: "test_question_expired" };
-  if (row.question_ciphertext === null || row.registered_at > row.observed_at) {
-    return { status: "queue_unavailable" };
-  }
-  return null;
-}
-
 /**
  * Service layer for trusted Gateway callers. Pass the verified user ID separately
  * from JSON arguments. Supply a dedicated key of 32 random bytes in standard Base64.
@@ -92,32 +90,42 @@ export function createRegistrationService({ db, questionEncryptionKey }) {
         web_search: Number(web_search), registered_at,
       };
       const ciphertext = await sealQuestion(key, row, question);
-      const stored = await db.prepare(`
-          INSERT INTO question_registrations (
-              id, owner_id, question_ciphertext, provider, model, reasoning_effort, web_search, registered_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING expires_at
-      `).bind(row.id, row.owner_id, ciphertext, provider, model, reasoning_effort, row.web_search, row.registered_at).first();
+      const jobId = crypto.randomUUID();
+      const receipt = await sealRegistrationReceipt(key, row, jobId, question);
+      const [registrationWrite, jobWrite] = await db.batch([
+        db.prepare(INSERT_REGISTRATION).bind(
+          row.id, row.owner_id, ciphertext, provider, model, reasoning_effort, row.web_search, registered_at, MAX_PENDING,
+        ),
+        db.prepare(INSERT_JOB).bind(jobId, row.id, ciphertext, PICKUP_MS, EXECUTION_AND_RETURN_MS),
+      ]);
+      const stored = registrationWrite.results[0];
+      const job = jobWrite.results[0];
+      if (!stored && !job) return { status: "queue_full" };
+      if (!stored || job?.job_id !== jobId) return { status: "queue_unavailable" };
       return {
-        status: "registered", test_question_id: row.id, expires_at: new Date(stored.expires_at).toISOString(),
+        status: "registered", test_question_id: row.id, job_id: jobId,
+        registration_receipt: receipt, expires_at: new Date(stored.expires_at).toISOString(),
       };
     } catch {
       return { status: "queue_unavailable" };
     }
   }
 
-  async function createJob(authenticatedUserId, input, { signal } = {}) {
+  async function verifyRegisteredJob(authenticatedUserId, input, { signal } = {}) {
     if (!isAuthenticatedId(authenticatedUserId)) return { status: "chat_user_required" };
     if (!isRecord(input)) return { status: "invalid_arguments" };
     if (!Object.hasOwn(input, "test_question_id") || input.test_question_id === "") {
       return { status: "original_question_unverified" };
     }
     const {
-      test_question_id: id, question, context, initial_answer, provider, model, reasoning_effort, web_search,
+      test_question_id: id, registration_receipt: receipt, question, context, initial_answer,
+      provider, model, reasoning_effort, web_search,
     } = input;
     if (!isWireUuid(id) ||
         !Object.keys(input).every((field) => CROSSCHECK_FIELDS.includes(field)) ||
         !CROSSCHECK_FIELDS.every((field) => Object.hasOwn(input, field)) ||
         context !== "" || typeof web_search !== "boolean" ||
+        !validText(receipt, MAX_REGISTRATION_RECEIPT_BYTES) ||
         !validText(question, MAX_QUESTION_BYTES) || !validText(initial_answer, MAX_DRAFT_BYTES)) {
       return { status: "invalid_arguments" };
     }
@@ -126,39 +134,28 @@ export function createRegistrationService({ db, questionEncryptionKey }) {
       signal?.throwIfAborted();
       const row = await findRegistration(id, authenticatedUserId);
       signal?.throwIfAborted();
-      const status = registrationStatus(row);
-      if (status) return status;
-
-      const registeredQuestion = await openQuestion(await getKey(), row);
-      if (!validText(registeredQuestion, MAX_QUESTION_BYTES)) return { status: "queue_unavailable" };
-      if (registeredQuestion !== question) return { status: "test_question_mismatch" };
+      if (!row) return { status: "test_question_not_found" };
+      if (row.job_id === null) {
+        return { status: row.expires_at <= row.observed_at ? "test_question_expired" : "job_not_found" };
+      }
+      if (!await verifyRegistrationReceipt(await getKey(), row, row.job_id, question, receipt)) {
+        return { status: "test_question_mismatch" };
+      }
       if (row.provider !== provider || row.model !== model || row.reasoning_effort !== reasoning_effort ||
           Boolean(row.web_search) !== web_search) {
         return { status: "test_question_options_mismatch" };
       }
 
-      // Apply the PoC's draft-containment check only to validation. Neither the
-      // supplied draft nor the supplied question is bound into the Job INSERT.
+      // A's draft is used only for comparison validation after the Job is queued.
       const draft = normalizeForDraftMatch(initial_answer);
-      if (!draft || normalizeForDraftMatch(registeredQuestion).includes(draft)) return { status: "invalid_arguments" };
+      if (!draft || normalizeForDraftMatch(question).includes(draft)) return { status: "invalid_arguments" };
 
       signal?.throwIfAborted();
-      const job = await db.prepare(INSERT_JOB).bind(
-        crypto.randomUUID(), id, authenticatedUserId, row.question_ciphertext,
-        PICKUP_MS, EXECUTION_AND_RETURN_MS, MAX_PENDING,
-      ).first();
-      if (job) return { status: "queued", job_id: job.job_id };
-
-      signal?.throwIfAborted();
-      const current = await findRegistration(id, authenticatedUserId);
-      const currentStatus = registrationStatus(current);
-      if (currentStatus) return currentStatus;
-      if (current.question_ciphertext !== row.question_ciphertext) return { status: "queue_unavailable" };
-      return { status: "queue_full" };
+      return { status: "verified", job_id: row.job_id };
     } catch {
       return { status: "queue_unavailable" };
     }
   }
 
-  return { registerQuestion, createJob };
+  return { registerQuestion, verifyRegisteredJob };
 }

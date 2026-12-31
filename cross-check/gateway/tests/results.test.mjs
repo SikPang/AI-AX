@@ -28,26 +28,14 @@ function fixture(t) {
   const job = (id) => sql.prepare("SELECT * FROM jobs WHERE id = ?").get(id);
   const saved = (id) => sql.prepare("SELECT * FROM job_results WHERE job_id = ?").get(id);
 
-  async function register(owner = OWNER, options = GPT) {
+  async function enqueue({ owner = OWNER, options = GPT } = {}) {
     const registered = await registration.registerQuestion(owner, { question: QUESTION, ...options });
     assert.equal(registered.status, "registered");
-    return registered;
+    return { id: registered.job_id, registrationId: registered.test_question_id };
   }
 
-  async function enqueue({ owner = OWNER, options = GPT, late = false } = {}) {
-    const registered = await register(owner, options);
-    const registrationId = registered.test_question_id;
-    const registeredUntil = Date.parse(registered.expires_at);
-    if (late) clock.now = registeredUntil - 1;
-    const { status, job_id } = await registration.createJob(owner, {
-      test_question_id: registrationId, question: QUESTION, context: "", initial_answer: "합성 A 초안", ...options,
-    });
-    assert.equal(status, "queued");
-    return { id: job_id, registrationId, registeredUntil };
-  }
-
-  async function complete({ options = GPT, result = successResult(options), late = false } = {}) {
-    const queued = await enqueue({ options, late });
+  async function complete({ options = GPT, result = successResult(options) } = {}) {
+    const queued = await enqueue({ options });
     const claimed = await claimJob(WORKER, [options.provider]);
     assert.equal(claimed.status, 200);
     assert.equal((await claimed.json()).job_id, queued.id);
@@ -59,7 +47,7 @@ function fixture(t) {
     return { ...queued, receipt, result };
   }
 
-  return { sql, clock, calls, reader, readRegisteredResult, read, register, enqueue, claimJob, complete, job, saved,
+  return { sql, clock, calls, reader, readRegisteredResult, read, enqueue, claimJob, complete, job, saved,
     questionEncryptionKey, resultEncryptionKey };
 }
 
@@ -136,7 +124,6 @@ test("only the authenticated owner can locate the Job or access its stored resul
   const f = fixture(t);
   const completed = await f.complete();
   const queuedForOtherOwner = await f.enqueue({ owner: OTHER_OWNER });
-  const registeredOnly = await f.register();
   const input = { test_question_id: completed.registrationId };
   const decrypt = t.mock.method(crypto.subtle, "decrypt", async () => assert.fail("unexpected decryption"));
 
@@ -146,7 +133,6 @@ test("only the authenticated owner can locate the Job or access its stored resul
   assert.deepEqual(await f.read(completed.registrationId, OTHER_OWNER), NOT_FOUND);
   assert.deepEqual(await f.read(crypto.randomUUID()), NOT_FOUND);
   assert.deepEqual(await f.read(queuedForOtherOwner.registrationId), NOT_FOUND);
-  assert.deepEqual(await f.read(registeredOnly.test_question_id), NOT_FOUND);
   assert.equal(f.sql.prepare("SELECT count(*) AS count FROM jobs").get().count, 2);
   assert.equal(decrypt.mock.callCount(), 0);
 });
@@ -213,13 +199,6 @@ test("honors payload deletion by a separate cleanup operation during a read", as
   assert.equal(result.status, "result_expired");
   assert.equal(result.job_id, completed.id);
   assert.ok(!Object.hasOwn(result, "answer"));
-});
-
-test("only the live Job and result deadlines apply after a registration was consumed", async (t) => {
-  const f = fixture(t);
-  const completed = await f.complete({ late: true });
-  assert.ok(f.clock.now > completed.registeredUntil);
-  assert.deepEqual(await f.read(completed.registrationId), expectedReceipt(f, completed));
 });
 
 test("maps queued and claimed deadlines without writing job state, including overdue metadata", async (t) => {

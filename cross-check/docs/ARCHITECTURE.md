@@ -83,9 +83,9 @@ flowchart TD
 
 | 데이터 | 주요 필드 |
 |---|---|
-| Registration | registration_id, owner_id, question, provider_options, expires_at, consumed_job_id |
+| Registration | registration_id, owner_id, question, provider_options, expires_at, job_id |
 | ProviderOptions | provider, model, reasoning_effort, web_search |
-| CrosscheckToolInput | test_question_id, question, context(빈 문자열), initial_answer, ProviderOptions |
+| CrosscheckToolInput | test_question_id, registration_receipt, question, context(빈 문자열), initial_answer, ProviderOptions |
 | VerifiedJobInput | job_id, 검증된 등록 question, 빈 context, ProviderOptions, 실행 예산 |
 | ProviderResult | outcome, answer(성공 시), evidence, requested/reported model·effort, duration, token_usage(보고된 경우), error_code(실패 시) |
 | WebEvidence | search_performed, page_fetch_performed, 도구별 상태·대상 URL, 출처 유형, claim_status |
@@ -108,18 +108,22 @@ sequenceDiagram
     participant B as Provider B
     U->>L: 질문 원문·설정 등록
     L->>S: 소유자 등록 요청
-    S-->>L: registration ID
-    L-->>U: Chat용 메시지
-    U->>A: 메시지 직접 전송
-    Note over A: 독립 최초 답변 작성
-    A->>S: crosscheck(등록 ID, 원문, 옵션, A 초안)
-    Note over S: 소유권/등록 검증, 원자적 Job 생성
-    W->>S: claim (HTTPS polling)
-    S-->>W: 등록 원문·설정만 전달
-    W->>B: 새 독립 요청
-    B-->>W: 답변·근거·메타데이터
-    W->>S: complete(동일 Job/실행 ID)
-    Note over S: 결과 원자적 저장
+    Note over S: 등록과 Job 생성의 원자적 커밋
+    par 일반 Chat의 독립 답변
+        S-->>L: 등록 ID·Job ID·등록 영수증
+        L-->>U: Chat용 메시지
+        U->>A: 메시지 직접 전송
+        Note over A: 독립 최초 답변 작성
+        A->>S: crosscheck(등록 ID, 영수증, 원문, 옵션, A 초안)
+        Note over S: 소유권과 원문 검증 후 기존 Job 대기
+    and Worker의 독립 실행
+        W->>S: claim (HTTPS polling)
+        S-->>W: 등록 원문·설정만 전달
+        W->>B: 새 독립 요청
+        B-->>W: 답변·근거·메타데이터
+        W->>S: complete(동일 Job/실행 ID)
+        Note over S: 결과 원자적 저장
+    end
     S-->>A: MCP 결과 반환
     Note over A: 근거 검토, 결론 유지 또는 수정
     A-->>U: 최종 답변 및 검증 상태
@@ -129,7 +133,7 @@ sequenceDiagram
 
 ## 7. Job 상태와 복구 정책
 
-등록 상태는 `active → consumed` 또는 `expired`이다. 등록 소비와 Job 생성은 하나의 원자적 트랜잭션/배치로 처리한다. 실행 상태와 실행 결과, 전달 상태는 분리한다.
+등록과 B Job 생성은 하나의 원자적 D1 배치에서 처리해요. 등록 프로토콜 2에서 CLI와 Gateway를 함께 갱신해요. MCP는 등록 영수증과 소유권을 확인한 뒤 저장된 Job을 조회해요. 결과 복구는 기존 등록 ID를 사용해요.
 
 ```mermaid
 stateDiagram-v2

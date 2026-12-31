@@ -24,6 +24,10 @@ const POST_ROUTES = new Set([REGISTRATION_PATH, CANCEL_PATH, CLAIM_PATH, COMPLET
 async function handleOwner(path, request, env, services, ctx) {
   const owner = await authenticateRegistration(request, env);
   if (owner === null) return jsonResponse(401, { status: "unauthorized" });
+  // Older clients expect registration alone to leave the queue untouched.
+  if (path === REGISTRATION_PATH && request.headers.get("x-crosscheck-registration-version") !== "2") {
+    return jsonResponse(409, { status: "registration_version_required" });
+  }
 
   const { body, error } = await readJson(request, path === REGISTRATION_PATH ? 64 * 1024 : 4096);
   if (error) return jsonResponse(error, { status: "invalid_arguments" });
@@ -31,6 +35,7 @@ async function handleOwner(path, request, env, services, ctx) {
   if (!validStorageKeys(services)) return jsonResponse(503, { status: "queue_unavailable" });
   const result = await createRegistrationService(services).registerQuestion(owner, body);
   if (result.status !== "registered") {
+    if (result.status === "queue_full") return jsonResponse(429, result);
     return jsonResponse(result.status === "queue_unavailable" ? 503 : 400, result);
   }
 
@@ -97,8 +102,8 @@ export function createGateway({
           name,
           args,
           verifyOwner: () => authenticateChat(request, env, verifyChatIdentity),
-          createJob: validStorageKeys(services)
-            ? createRegistrationService(services).createJob
+          verifyRegisteredJob: validStorageKeys(services)
+            ? createRegistrationService(services).verifyRegisteredJob
             : () => ({ status: "queue_unavailable" }),
           results: createResultService(services),
           requestSignal: request.signal,

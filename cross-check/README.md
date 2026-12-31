@@ -7,6 +7,7 @@
 ## 핵심 설계
 
 - Agent A는 실제 일반 ChatGPT를 사용하고, Agent B는 선택된 GPT 또는 Claude를 새 요청·세션으로 실행해요.
+- 질문을 등록하면 B의 Job이 즉시 큐에 들어가요. A는 독립 답변을 작성한 뒤 MCP로 같은 Job의 결과를 받아요.
 - 사전 등록된 질문 원문과 설정만 B에 전달하며, A의 초안이나 결론을 공유하지 않아요.
 - Provider별 인증과 호출 방식을 공통 인터페이스 뒤로 분리하고, Orchestrator에서 실행 예산과 결과 계약을 관리해요.
 - 구독 인증 정보는 Mac의 로컬 실행 환경에만 보관해요.
@@ -55,6 +56,7 @@ flowchart TD
 | 정식 GPT 운영 검증 | 수정된 GPTProvider로 구독 OAuth 요청 1회, 일반 Chat·운영 D1·Worker 기록 대조 | `b_complete`, A·B 답변 일치, 추가 추론 없이 같은 결과 재조회 확인 |
 | 정식 Claude 운영 검증 | 개인 구독, 일반 Chat·운영 D1·Worker 기록 대조 | `b_complete`, A·B 답변 일치, 추가 Claude 세션 없이 저장 결과 재조회 확인 |
 | Sites 만료 정리 | 질문 등록 성공 뒤 기존 정리 배치 실행 | 운영 D1에서 만료 암호문 제거와 유효한 메타데이터·신규 등록 보존 확인 |
+| A·B 병렬 실행 | 등록에서 B Job을 생성하고, MCP에서 원문 검증 후 동일 Job 조회 | 모의 Provider로 실행 겹침과 대기 시간 개선 확인 |
 
 ### 현재 구현된 기능
 
@@ -176,7 +178,9 @@ node gateway/scripts/build-sites.mjs
 uv run --locked python -m app.register_question --question-file question.txt --provider gpt --reasoning-effort medium
 ```
 
-`--question-file`을 생략하면 표준 입력의 끝까지 읽어요. 파일의 CRLF, 앞뒤 공백, 마지막 줄바꿈을 유지해요. 웹 검색을 허용하려면 `--web-search`를 붙여요. 등록이 성공하면 표준 출력의 메시지를 등록 만료 전에 일반 Chat에 붙여 넣어요. [Gateway 운영 연결 준비](gateway/README.md#sites-빌드와-운영-연결)
+`--question-file`을 생략하면 표준 입력의 끝까지 읽어요. 파일의 CRLF, 앞뒤 공백, 마지막 줄바꿈을 유지해요. 웹 검색을 허용하려면 `--web-search`를 붙여요.
+
+등록 전에 선택한 Provider의 Worker가 대기 중이어야 해요. 등록이 성공하면 B는 다음 폴링에서 최대 12초 내에 Job을 청구할 수 있어요. CLI가 출력한 메시지를 일반 Chat에 붙여 넣으면 A가 먼저 독립 답변을 작성하고, `crosscheck`가 같은 B Job의 결과를 기다려요. 저장된 B 답변은 완료 후 10분간 조회할 수 있어요. 등록 프로토콜 2를 사용하는 CLI와 Gateway를 함께 적용해야 해요. [Gateway 운영 연결 준비](gateway/README.md#sites-빌드와-운영-연결)
 
 ### Worker
 

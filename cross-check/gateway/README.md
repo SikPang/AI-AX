@@ -4,7 +4,7 @@
 
 | 경로 | 사용자 신원과 동작 |
 | --- | --- |
-| `POST /owner/test-questions` | `X-CrossCheck-Registration-Token`에 서버가 매핑한 소유자로 질문과 설정을 등록해요. |
+| `POST /owner/test-questions` | `X-CrossCheck-Registration-Token`에 서버가 매핑한 소유자로 질문과 설정을 등록하고, 같은 D1 트랜잭션에서 B Job을 큐에 넣어요. `X-CrossCheck-Registration-Version: 2`가 필요해요. |
 | `POST /owner/jobs/cancel` | 등록과 동일한 소유자 자격 증명으로 기존 Job의 명시적 취소를 요청해요. |
 | `POST /worker/claim` | `X-CrossCheck-Worker-Token`에 매핑된 Worker와 허용 소유자 범위에서만 청구해요. 기존 Provider 활성화 헤더와 Claim 응답 필드를 사용해요. |
 | `POST /worker/complete` | 같은 Worker 인증을 적용하고, 실제 Job을 청구한 Worker인지 확인해요. 같은 Job·Execution ID의 재전송에는 `already_completed`를 반환해요. |
@@ -23,7 +23,7 @@
 | `CROSSCHECK_QUESTION_ENCRYPTION_KEY` | 질문 암호화용 Base64 키. 디코딩한 길이는 32바이트예요. |
 | `CROSSCHECK_RESULT_ENCRYPTION_KEY` | 결과 암호화용 Base64 키. 질문용 키와 별도로 발급한 32바이트 키를 사용해요. |
 
-토큰과 암호화 키는 서버 비밀 바인딩으로 주입해요. 등록, Job 생성, Claim에는 서로 다른 정규 Base64 키 두 개가 필요해요. 완료와 조회는 결과 키를 사용하고, 질문 키와 동일하게 설정된 결과 키는 거부해요. 등록과 Worker에 같은 토큰을 설정하거나 Worker 매핑을 해석할 수 없으면 해당 인증 요청을 거부해요. Worker가 보내는 `OAI-Sites-Authorization`은 Sites 접근 계층용이에요. Gateway는 소유권을 확인할 때 서버가 설정한 역할별 매핑만 사용해요.
+토큰과 암호화 키는 서버 비밀 바인딩으로 주입해요. 등록, Claim, `crosscheck`에는 서로 다른 정규 Base64 키 두 개가 필요해요. 완료와 결과 재조회는 결과 키를 사용하고, 질문 키와 동일하게 설정된 결과 키는 거부해요. 등록과 Worker에 같은 토큰을 설정하거나 Worker 매핑을 해석할 수 없으면 해당 인증 요청을 거부해요. Worker가 보내는 `OAI-Sites-Authorization`은 Sites 접근 계층용이에요. Gateway는 소유권을 확인할 때 서버가 설정한 역할별 매핑만 사용해요.
 
 기본 Sites 어댑터는 `CROSSCHECK_VERIFIED_SITES_ORIGIN`에 지정한 소유자 전용 사이트의 `POST /mcp`에서만 동작해요. Sites가 전달한 `oai-authenticated-user-id`를 해당 Origin에 결합한 지문으로 바꾸고, `CROSSCHECK_REGISTRATION_OWNER_ID`와 일치할 때만 Chat 소유자로 처리해요. 앱 서비스 토큰을 들고 온 요청과 신원 또는 설정이 누락된 경우는 차단해요. 운영에서 같은 지문을 Worker의 `ownerIds`에 사용해요. 테스트나 다른 인증 환경에서는 `createGateway({ verifyChatIdentity })`로 검증기를 주입할 수 있어요. [Sites 호스팅 안내](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites)
 
@@ -35,12 +35,12 @@ HTTP `Origin`이 있으면 `createGateway({ allowedMcpOrigins })`에 명시된 O
 
 | 항목 | PoC | 정식 CLI와 Gateway |
 | --- | --- | --- |
-| 등록 HTTP | `POST /owner/test-questions`에 Site 서비스 토큰, 등록 토큰, 원문 및 Provider 옵션 전송 | 동일한 경로·헤더·요청 필드를 사용해요. 대상 주소는 별도로 승인한 `chatgpt.site` HTTPS Origin에서 가져와요. |
-| 등록 응답 | HTTP 201 및 `status`, `test_question_id`, `expires_at` 반환 | 동일한 세 필드를 검사하고, 유효한 UUID와 UTC 만료 시각이 확인된 경우에만 Chat 메시지를 만들어요. |
+| 등록 HTTP | `POST /owner/test-questions`에 Site 서비스 토큰, 등록 토큰, 원문 및 Provider 옵션 전송 | 같은 경로와 본문에 등록 프로토콜 버전 헤더를 추가해요. 대상은 승인한 `chatgpt.site` HTTPS Origin이에요. |
+| 등록 응답 | HTTP 201 및 `status`, `test_question_id`, `expires_at` 반환 | HTTP 201에 `job_id`와 `registration_receipt`를 추가해요. 대기열이 가득 차면 HTTP 429를 반환하고 등록과 Job을 저장하지 않아요. |
 | 소유권 | PoC Site 전용 등록 토큰으로 접근 | Gateway의 등록 토큰이 `CROSSCHECK_REGISTRATION_OWNER_ID`에 매핑되고, MCP 호출의 검증된 Site별 사용자 ID와 일치해야 해요. |
-| 원문과 Chat 입력 | 파일 또는 `/done` 방식의 입력, PoC 전용 메시지 | UTF-8 파일 또는 표준 입력을 사용해요. 원문을 그대로 보내고, 등록 ID·설정·빈 `context`가 담긴 JSON과 Chat이 자체적으로 `initial_answer`를 작성하라는 지시를 출력해요. |
+| 원문과 Chat 입력 | 파일 또는 `/done` 방식의 입력, PoC 전용 메시지 | 정확한 원문, 등록 ID, 등록 영수증, 설정, 빈 `context`를 출력해요. Chat은 B 결과를 확인하기 전에 `initial_answer`를 작성해요. |
 
-등록과 Worker는 동일한 HTTPS Origin 검증, 프록시·리다이렉션 차단, 응답 크기 및 JSON 검증을 사용해요. 등록 POST는 자동 재시도하지 않아요. 성공 응답이 유실된 경우 등록 행이 이미 생겼을 수 있어요. CLI의 실행 방법은 [프로젝트 README](../README.md#질문-등록)에 있어요.
+등록과 Worker는 동일한 HTTPS Origin 검증, 프록시·리다이렉션 차단, 응답 크기 및 JSON 검증을 사용해요. 등록 POST는 자동 재시도하지 않아요. 성공 응답이 유실된 경우 B Job이 이미 접수됐을 수 있어요. 구버전 CLI의 등록 요청은 B를 시작하기 전에 HTTP 409로 거부돼요. 기존에 저장된 결과는 `get_crosscheck_result`로 복구할 수 있어요. CLI의 실행 방법은 [프로젝트 README](../README.md#질문-등록)에 있어요.
 
 ## Sites 빌드와 운영 연결
 
@@ -72,7 +72,9 @@ node --test gateway/tests/build-sites.test.mjs
 
 ## 대기와 결과 복구
 
-`crosscheck`는 소유권과 등록 원문·옵션을 검증한 뒤 Job을 한 번 생성하고 조회 서비스에서 결과를 기다려요. 대기 상한은 117초이며, 플랫폼의 Chat 요청 한도는 아직 확인되지 않았어요. 요청에 취소 신호가 전달되면 새 조회를 멈추고 대기 타이머를 정리해요. 인증 이후 MCP 대기 한도를 넘기면 `mcp_wait_timeout`을 반환해요. 서버가 실제로 청구 기한 또는 실행 기한을 넘긴 Job을 확인했을 때는 각각 `worker_unavailable` 또는 `worker_timeout`을 반환해요. 이미 시작한 DB 작업, Job 실행 및 결과 보존은 각각의 서비스와 기한을 따라가요. [D1 바인딩의 타임아웃과 취소](https://developers.cloudflare.com/d1/worker-api/d1-database/)
+`crosscheck`는 소유권과 등록 영수증으로 원문·옵션을 검증하고, 이미 생성된 B Job을 기다려요. 영수증은 질문 키로 인증한 값이며 등록 ID·소유자·Job ID·원문·옵션에 묶여 있어요. Worker가 원문 암호문을 지운 뒤에도 검증할 수 있어요. A의 초안은 MCP 입력 검증에만 써요. 같은 MCP 요청을 반복해도 조회만 실행되며 재청구나 재추론을 시작하지 않아요.
+
+대기 상한은 117초이며, 플랫폼의 Chat 요청 한도는 아직 확인되지 않았어요. 요청에 취소 신호가 전달되면 새 조회를 멈추고 대기 타이머를 정리해요. 인증 이후 MCP 대기 한도를 넘기면 `mcp_wait_timeout`을 반환해요. 서버가 실제로 청구 기한 또는 실행 기한을 넘긴 Job을 확인했을 때는 각각 `worker_unavailable` 또는 `worker_timeout`을 반환해요. 이미 시작한 DB 작업, Job 실행 및 결과 보존은 각각의 서비스와 기한을 따라가요. [D1 바인딩의 타임아웃과 취소](https://developers.cloudflare.com/d1/worker-api/d1-database/)
 
 같은 등록으로 다시 `crosscheck`를 호출하면 이미 사용된 등록으로 응답해요. 완료 응답 유실이나 대기 종료 후에는 같은 등록 ID로 `get_crosscheck_result`를 호출해요. 소유자가 결과 보존 기간 안에 조회하면 원래 Job·Execution ID와 완료 결과를 같은 MCP 형식으로 받아요.
 

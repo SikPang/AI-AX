@@ -33,14 +33,7 @@ function fixture(t) {
   async function enqueue({ options = GPT, claim = true } = {}) {
     const registered = await registration.registerQuestion(OWNER, { question: QUESTION, ...options });
     assert.equal(registered.status, "registered");
-    const { status, job_id } = await registration.createJob(OWNER, {
-      test_question_id: registered.test_question_id,
-      question: QUESTION,
-      context: "",
-      initial_answer: "합성 A 초안",
-      ...options,
-    });
-    assert.equal(status, "queued");
+    const { job_id } = registered;
     if (claim) {
       const response = await claimJob(WORKER, [options.provider]);
       assert.equal(response.status, 200);

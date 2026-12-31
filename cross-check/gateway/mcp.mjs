@@ -1,6 +1,6 @@
 import { MAX_DRAFT_BYTES, PROVIDERS, REASONING_EFFORTS, modelForProvider } from "./contracts.mjs";
 import { emptyResponse, isObject, jsonResponse, readJson } from "./http.mjs";
-import { MAX_QUESTION_BYTES } from "./question-cipher.mjs";
+import { MAX_QUESTION_BYTES, MAX_REGISTRATION_RECEIPT_BYTES } from "./question-cipher.mjs";
 
 const MODERN = "2026-07-28";
 const LEGACY = "2025-11-25";
@@ -13,6 +13,7 @@ const MAX_MCP_BYTES = 256 * 1024;
 const registrationId = { type: "string", format: "uuid" };
 const crosscheckProperties = {
   test_question_id: registrationId,
+  registration_receipt: { type: "string", minLength: 1, maxLength: MAX_REGISTRATION_RECEIPT_BYTES },
   question: { type: "string", minLength: 1, maxLength: MAX_QUESTION_BYTES },
   context: { type: "string", const: "" },
   initial_answer: { type: "string", minLength: 1, maxLength: MAX_DRAFT_BYTES },
@@ -25,12 +26,12 @@ const crosscheckProperties = {
 const TOOLS = [
   {
     name: "crosscheck",
-    description: "Compare independent answers for a registered question. Send the registration ID, verbatim question, empty context, and your own initial answer. Verify B's answer and sources independently. On a tool error, label your answer as not cross-checked.",
+    description: "Wait for the existing B answer after writing your independent answer. Send the registration ID and receipt, verbatim question, empty context, and your initial answer. Verify B's answer and sources independently. On a tool error, label your answer as not cross-checked.",
     inputSchema: {
       type: "object", properties: crosscheckProperties, required: Object.keys(crosscheckProperties),
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
   {
     name: "get_crosscheck_result",

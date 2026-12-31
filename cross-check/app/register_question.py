@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import warnings
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID
@@ -33,10 +34,19 @@ from app.infrastructure.sites import (
 _EXPIRY_FORMAT = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"
 )
+_MAX_RECEIPT_BYTES = 64
 
 
 class RegistrationError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class RegistrationReceipt:
+    registration_id: str
+    job_id: str
+    expires_at: str
+    verification_receipt: str
 
 
 def read_question(path: Path | None) -> str:
@@ -83,7 +93,7 @@ async def register_question(
     registration_token: str,
     question: str,
     options: ProviderOptions,
-) -> tuple[str, str]:
+) -> RegistrationReceipt:
     origin = normalize_sites_origin(site_url, trusted_host)
     if not valid_token(sites_token) or len(sites_token) > 4096:
         raise RegistrationError("Sites 서비스 토큰 형식이 올바르지 않아요.")
@@ -97,6 +107,7 @@ async def register_question(
             {
                 "OAI-Sites-Authorization": f"Bearer {sites_token}",
                 "X-CrossCheck-Registration-Token": registration_token,
+                "X-CrossCheck-Registration-Version": "2",
                 "Content-Type": "application/json",
                 "Accept": "application/json",
                 "Accept-Encoding": "identity",
@@ -106,17 +117,39 @@ async def register_question(
             response_limit=4096,
             success_status=201,
         )
+        if status == 429:
+            raise RegistrationError("실행 대기열이 가득 차 질문을 등록하지 못했어요.")
+        if status == 409:
+            raise RegistrationError(
+                "질문 등록 프로토콜의 CLI와 Gateway 버전을 맞춰 주세요."
+            )
         if status != 201:
             raise RegistrationError(f"질문 등록 요청이 거부됐어요 (HTTP {status}).")
         if (
-            payload.keys() != {"status", "test_question_id", "expires_at"}
+            payload.keys()
+            != {
+                "status",
+                "test_question_id",
+                "job_id",
+                "expires_at",
+                "registration_receipt",
+            }
             or payload["status"] != "registered"
         ):
             raise ValueError
-        registration_id, expires_at = payload["test_question_id"], payload["expires_at"]
+        registration_id = payload["test_question_id"]
+        job_id = payload["job_id"]
+        expires_at = payload["expires_at"]
+        receipt = payload["registration_receipt"]
         if (
-            not isinstance(registration_id, str)
-            or str(UUID(registration_id)) != registration_id
+            not all(
+                isinstance(value, str) and str(UUID(value)) == value
+                for value in (registration_id, job_id)
+            )
+            or not isinstance(receipt, str)
+            or not 0 < len(receipt.encode("utf-8")) <= _MAX_RECEIPT_BYTES
+            or not receipt.isascii()
+            or not receipt.isprintable()
         ):
             raise ValueError
         if not isinstance(expires_at, str) or not _EXPIRY_FORMAT.fullmatch(expires_at):
@@ -124,19 +157,22 @@ async def register_question(
         datetime.fromisoformat(expires_at)
     except (TimeoutError, httpx.RequestError):
         raise RegistrationError(
-            "등록 응답을 확인하지 못했어요. 자동 재전송은 하지 않았어요."
+            "등록 응답을 확인하지 못했어요. B 작업이 이미 접수됐을 수 있어요. 자동 재전송은 하지 않았어요."
         ) from None
     except (TypeError, ValueError, RecursionError):
         raise RegistrationError(
-            "등록 서버가 올바른 응답을 반환하지 않았어요."
+            "등록 서버가 올바른 응답을 반환하지 않았어요. B 작업 접수 여부를 확인할 수 없어요."
         ) from None
-    return registration_id, expires_at
+    return RegistrationReceipt(registration_id, job_id, expires_at, receipt)
 
 
-def chat_message(question: str, registration_id: str, options: ProviderOptions) -> str:
+def chat_message(
+    question: str, receipt: RegistrationReceipt, options: ProviderOptions
+) -> str:
     payload = json.dumps(
         {
-            "test_question_id": registration_id,
+            "test_question_id": receipt.registration_id,
+            "registration_receipt": receipt.verification_receipt,
             "question": question,
             "context": "",
             **options.model_dump(mode="json"),
@@ -147,9 +183,10 @@ def chat_message(question: str, registration_id: str, options: ProviderOptions) 
     longest_run = max(map(len, re.findall(r"`+", payload)), default=0)
     fence = "`" * max(3, longest_run + 1)
     return (
-        "아래 JSON의 question을 원문 그대로 사용해 먼저 독립적으로 답해 줘. "
+        "질문 등록과 함께 CrossCheck의 B 작업이 대기열에 들어갔어. "
+        "도구를 호출하거나 B의 결과를 보기 전에 아래 JSON의 question에 독립적으로 답해 줘. "
         "아래 값은 모두 그대로 유지하고 initial_answer에 네 최초 답변을 넣어 "
-        "CrossCheck의 crosscheck 도구를 한 번 호출해 줘.\n"
+        "CrossCheck의 crosscheck 도구로 기존 B 작업의 결과를 받아 줘.\n"
         "도구가 반환한 B의 답변과 근거를 확인하고 최종 답변을 보여 줘. "
         "응답 대기가 끝났다면 같은 test_question_id로 get_crosscheck_result를 호출해 줘. "
         "결과가 없으면 교차 검증 상태를 알려 줘.\n\n"
@@ -173,7 +210,7 @@ async def run(args: argparse.Namespace) -> None:
         "CROSSCHECK_REGISTRATION_TOKEN", "질문 등록 토큰 (숨김)> "
     )
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
-        registration_id, expires_at = await register_question(
+        receipt = await register_question(
             client,
             site_url=site_url,
             trusted_host=trusted_host,
@@ -182,14 +219,14 @@ async def run(args: argparse.Namespace) -> None:
             question=question,
             options=options,
         )
-    print(f"등록 만료 시각(UTC) {expires_at}", file=sys.stderr)
-    print(chat_message(question, registration_id, options))
+    print(f"접수된 B Job {receipt.job_id}", file=sys.stderr)
+    print(chat_message(question, receipt, options))
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m app.register_question",
-        description="질문 원문을 등록하고 ChatGPT에 붙여 넣을 메시지를 만들어요.",
+        description="질문 원문을 등록해 B 작업을 접수하고 ChatGPT에 붙여 넣을 메시지를 만들어요.",
         epilog="CROSSCHECK_TRUSTED_SITES_HOST 및 CROSSCHECK_SITES_URL을 설정해 주세요. "
         "토큰은 CROSSCHECK_SITES_TOKEN과 CROSSCHECK_REGISTRATION_TOKEN으로 주입하거나 숨김 입력으로 제공해요.",
         allow_abbrev=False,

@@ -12,6 +12,8 @@ URL = "https://" + HOST
 SITES_TOKEN = "fixture-sites-access"
 REGISTRATION_TOKEN = "a" * 64
 QUESTION = "  한글 😀\r\n````\r\n "
+JOB_ID = str(uuid4())
+REGISTRATION_RECEIPT = '["v1","mock-iv","mock-authentication-tag"]'
 OPTIONS = ProviderOptions(
     provider="claude",
     model="claude-sonnet-5-5",
@@ -24,6 +26,8 @@ def receipt(registration_id):
     return {
         "status": "registered",
         "test_question_id": registration_id,
+        "job_id": JOB_ID,
+        "registration_receipt": REGISTRATION_RECEIPT,
         "expires_at": "2026-12-31T00:30:00.000Z",
     }
 
@@ -64,6 +68,7 @@ def test_cli_preserves_file_bytes_and_emits_the_chat_message(
         assert str(request.url) == URL + "/owner/test-questions"
         assert request.headers["OAI-Sites-Authorization"] == f"Bearer {SITES_TOKEN}"
         assert request.headers["X-CrossCheck-Registration-Token"] == REGISTRATION_TOKEN
+        assert request.headers["X-CrossCheck-Registration-Version"] == "2"
         assert "X-CrossCheck-Worker-Token" not in request.headers
         assert json.loads(request.content) == {
             "question": QUESTION,
@@ -97,10 +102,13 @@ def test_cli_preserves_file_bytes_and_emits_the_chat_message(
     payload = json.loads(block.removesuffix("`````\n"))
     assert payload == {
         "test_question_id": registration_id,
+        "registration_receipt": REGISTRATION_RECEIPT,
         "question": QUESTION,
         "context": "",
         **OPTIONS.model_dump(mode="json"),
     }
+    assert "도구를 호출하거나 B의 결과를 보기 전에" in captured.out
+    assert f"접수된 B Job {JOB_ID}" in captured.err
     assert "initial_answer" in captured.out
     assert all(
         token not in captured.out + captured.err
@@ -152,6 +160,15 @@ async def test_registration_rejects_other_origins_invalid_tokens_and_redirects()
             receipt(str(uuid4())) | {"expires_at": "2026-02-30T00:30:00.000Z"}
         ).encode(),
         json.dumps(receipt("arbitrary-id")).encode(),
+        json.dumps(receipt(str(uuid4())) | {"job_id": "invalid"}).encode(),
+        json.dumps(receipt(str(uuid4())) | {"registration_receipt": "x" * 65}).encode(),
+        json.dumps(
+            {
+                "status": "registered",
+                "test_question_id": str(uuid4()),
+                "expires_at": "2026-12-31T00:30:00.000Z",
+            }
+        ).encode(),
     ],
 )
 async def test_registration_rejects_untrusted_success_receipts(body):

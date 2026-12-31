@@ -3,6 +3,7 @@ import json
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
+from time import perf_counter
 
 import httpx
 import pytest
@@ -37,6 +38,7 @@ async def gateway_process():
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
     )
+    lock = asyncio.Lock()
 
     async def receive():
         raw = await asyncio.wait_for(process.stdout.readline(), 6)
@@ -44,9 +46,10 @@ async def gateway_process():
         return json.loads(raw)
 
     async def exchange(message):
-        process.stdin.write(json.dumps(message).encode() + b"\n")
-        await process.stdin.drain()
-        return await receive()
+        async with lock:
+            process.stdin.write(json.dumps(message).encode() + b"\n")
+            await process.stdin.drain()
+            return await receive()
 
     try:
         yield await receive(), exchange
@@ -90,15 +93,25 @@ def result_payload(response):
 
 
 @pytest.mark.asyncio
-async def test_registration_through_worker_and_recovery_with_lost_responses():
+async def test_parallel_registration_through_worker_and_recovery_with_lost_responses():
     jobs = []
     completions = []
     acknowledgements = []
+    provider_started = asyncio.Event()
+    allow_completion = asyncio.Event()
+    provider_start = None
+    provider_end = None
 
     class CountingMockProvider(MockProvider):
         async def execute(self, job):
+            nonlocal provider_start, provider_end
             jobs.append(job)
-            return await super().execute(job)
+            provider_start = perf_counter()
+            provider_started.set()
+            result = await super().execute(job)
+            provider_end = perf_counter()
+            await allow_completion.wait()
+            return result
 
     async with gateway_process() as (secrets, exchange):
         owner = secrets["owner"]
@@ -124,7 +137,7 @@ async def test_registration_through_worker_and_recovery_with_lost_responses():
             )
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(sites)) as client:
-            test_id, _ = await register_question(
+            registered = await register_question(
                 client,
                 site_url="https://local-test.chatgpt.site",
                 trusted_host="local-test.chatgpt.site",
@@ -133,15 +146,7 @@ async def test_registration_through_worker_and_recovery_with_lost_responses():
                 question=QUESTION,
                 options=ProviderOptions.model_validate(OPTIONS),
             )
-            lookup = {"test_question_id": test_id}
-            input_args = (
-                lookup
-                | {"context": "", "question": QUESTION, "initial_answer": DRAFT}
-                | OPTIONS
-            )
-            queued = await exchange(
-                tool_message("crosscheck", input_args, owner, action="start_crosscheck")
-            )
+            lookup = {"test_question_id": registered.registration_id}
             queue = QueueClient(
                 client,
                 "https://local-test.chatgpt.site",
@@ -150,35 +155,72 @@ async def test_registration_through_worker_and_recovery_with_lost_responses():
                 {Provider.GPT},
                 trusted_host="local-test.chatgpt.site",
             )
-            worker = Worker(queue, Orchestrator({Provider.GPT: CountingMockProvider()}))
+            worker = Worker(
+                queue, Orchestrator({Provider.GPT: CountingMockProvider(0.18)})
+            )
             job = await queue.claim()
-            assert str(job.job_id) == queued["job_id"]
-            await worker.process_job(job)
+            assert str(job.job_id) == registered.job_id
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(worker.process_job(job))
+                try:
+                    await asyncio.wait_for(provider_started.wait(), 2)
+                    a_start = perf_counter()
+                    await asyncio.sleep(0.12)
+                    a_end = perf_counter()
+                    input_args = (
+                        lookup
+                        | {
+                            "context": "",
+                            "question": QUESTION,
+                            "initial_answer": DRAFT,
+                            "registration_receipt": registered.verification_receipt,
+                        }
+                        | OPTIONS
+                    )
+                    waiting = await exchange(
+                        tool_message(
+                            "crosscheck", input_args, owner, action="start_result_wait"
+                        )
+                    )
+                    assert waiting == {"waiting": True}
+                finally:
+                    allow_completion.set()
             assert await queue.claim() is None
 
         # Inspect the prepared response on the server side. A fresh MCP request
         # represents the caller after that response is lost in transit.
-        discarded = result_payload(await exchange({"action": "finish_crosscheck"}))
+        discarded = result_payload(await exchange({"action": "finish_result_wait"}))
         recovered = result_payload(
             await exchange(tool_message("get_crosscheck_result", lookup, owner))
         )
         assert recovered == discarded
         assert recovered["status"] == "b_complete"
         assert recovered["answer"] == "Mock response"
-        assert recovered["job_id"] == queued["job_id"]
+        assert recovered["job_id"] == registered.job_id
         assert recovered["execution_id"] == json.loads(completions[0])["execution_id"]
         assert result_payload(
             await exchange(tool_message("get_crosscheck_result", lookup, "other-user"))
         ) == {"status": "job_not_found"}
-        assert result_payload(
-            await exchange(tool_message("crosscheck", input_args, owner))
-        ) == {"status": "test_question_already_used", "job_id": queued["job_id"]}
+        assert (
+            result_payload(
+                await exchange(tool_message("crosscheck", input_args, owner))
+            )
+            == recovered
+        )
         stored = await exchange({"action": "inspect"})
 
     [executed] = jobs
     assert executed.question == QUESTION
     assert executed.context == ""
     assert DRAFT not in repr(executed)
+    assert registered.verification_receipt not in repr(executed)
+    assert provider_start < a_end and a_start < provider_end
+    serial_reference = (a_end - a_start) + (provider_end - provider_start)
+    parallel_elapsed = max(a_end, provider_end) - min(a_start, provider_start)
+    assert parallel_elapsed < serial_reference
+    print(
+        f"Mock A+B critical path {parallel_elapsed:.3f}s vs {serial_reference:.3f}s sequential"
+    )
     assert acknowledgements == ["completed", "already_completed"]
     assert completions[0] == completions[1]
     assert stored["jobs"] == stored["receipts"] == stored["questionCleared"] == 1

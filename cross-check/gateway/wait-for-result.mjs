@@ -32,7 +32,7 @@ async function pause(milliseconds, signal) {
 }
 
 export async function runToolCall({
-  name, args, verifyOwner, createJob, results, requestSignal, waitTimeoutMs, pollIntervalMs,
+  name, args, verifyOwner, verifyRegisteredJob, results, requestSignal, waitTimeoutMs, pollIntervalMs,
 }) {
   const controller = new AbortController();
   const { signal } = controller;
@@ -50,9 +50,9 @@ export async function runToolCall({
     const read = (input) => untilAbort(() => results.readRegisteredResult(owner, input), signal);
     if (name === "get_crosscheck_result") return await read(args);
 
-    const queued = await untilAbort(() => createJob(owner, args, { signal }), signal);
-    if (queued.status !== "queued") return queued;
-    pending = queued;
+    const verified = await untilAbort(() => verifyRegisteredJob(owner, args, { signal }), signal);
+    if (verified.status !== "verified") return verified;
+    pending = { job_id: verified.job_id };
     const lookup = { test_question_id: args.test_question_id };
     let interval = Math.min(500, pollIntervalMs);
     for (;;) {

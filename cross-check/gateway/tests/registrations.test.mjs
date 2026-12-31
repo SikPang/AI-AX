@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { createClaimService } from "../claims.mjs";
 import { importQuestionKey, openQuestion } from "../question-cipher.mjs";
 import { createRegistrationService } from "../registrations.mjs";
 import { START_TIME as REGISTERED_AT, createTestDatabase, randomKey } from "./database-fixture.mjs";
@@ -14,7 +15,7 @@ const CLAUDE = { provider: "claude", model: "claude-sonnet-5-5", reasoning_effor
 const QUEUE_UNAVAILABLE = { status: "queue_unavailable" };
 
 function fixture(t, options) {
-  const { db, sql, clock, calls, hooks } = createTestDatabase(t, options);
+  const { db, sql, clock, calls } = createTestDatabase(t, options);
   const questionEncryptionKey = randomKey();
   const makeService = (overrides = {}) => createRegistrationService({
     db, questionEncryptionKey, ...overrides,
@@ -26,19 +27,20 @@ function fixture(t, options) {
   const register = async (input = { question: QUESTION }) => {
     const receipt = await service.registerQuestion(OWNER, input);
     assert.equal(receipt.status, "registered");
-    return receipt.test_question_id;
+    return receipt;
   };
-  return { sql, clock, hooks, calls, questionEncryptionKey, makeService, service, count, rowFor, jobFor, register };
+  return { db, sql, clock, calls, questionEncryptionKey, makeService, service, count, rowFor, jobFor, register };
 }
 
-function argumentsFor(id, options = {}) {
-  return { test_question_id: id, question: QUESTION, context: "", initial_answer: DRAFT, ...GPT, ...options };
+function argumentsFor(receipt, options = {}) {
+  const { test_question_id, registration_receipt } = receipt;
+  return { test_question_id, registration_receipt, question: QUESTION, context: "", initial_answer: DRAFT, ...GPT, ...options };
 }
 
 test("registers encrypted verbatim text with PoC option defaults and receipt keys", async (t) => {
   const f = fixture(t);
   const receipt = await f.service.registerQuestion(OWNER, { question: QUESTION });
-  assert.deepEqual(Object.keys(receipt).sort(), ["expires_at", "status", "test_question_id"]);
+  assert.deepEqual(Object.keys(receipt).sort(), ["expires_at", "job_id", "registration_receipt", "status", "test_question_id"]);
   assert.equal(receipt.status, "registered");
   assert.equal(receipt.expires_at, new Date(REGISTERED_AT + 900_000).toISOString());
 
@@ -52,22 +54,23 @@ test("registers encrypted verbatim text with PoC option defaults and receipt key
   const key = await importQuestionKey(f.questionEncryptionKey);
   assert.equal(key.extractable, false);
   assert.equal(await openQuestion(key, row), QUESTION);
-  const second = f.rowFor(await f.register());
+  const second = f.rowFor((await f.register()).test_question_id);
   const [, firstIv] = JSON.parse(row.question_ciphertext);
   const [, secondIv] = JSON.parse(second.question_ciphertext);
   assert.notEqual(firstIv, secondIv);
   assert.equal(atob(firstIv).length, 12);
   assert.notEqual(row.question_ciphertext, second.question_ciphertext);
   assert.ok(f.calls.every(({ args }) => !args.includes(QUESTION) && !args.includes(f.questionEncryptionKey)));
-  assert.equal(f.count(), 0);
+  assert.equal(f.count(), 2);
+  assert.equal(f.jobFor(receipt.job_id).registration_id, row.id);
+  assert.equal(f.jobFor(receipt.job_id).state, "queued");
+  assert.ok(!JSON.stringify([row, f.calls]).includes(receipt.registration_receipt));
 });
 
 test("runs registration and Job insertion with SQLite's built-in clock", async (t) => {
   const f = fixture(t, { fixedClock: false });
-  const id = await f.register();
-  const { status, job_id } = await f.service.createJob(OWNER, argumentsFor(id));
-  assert.equal(status, "queued");
-  const registration = f.rowFor(id);
+  const { test_question_id, job_id } = await f.register();
+  const registration = f.rowFor(test_question_id);
   const job = f.jobFor(job_id);
   assert.equal(registration.expires_at - registration.registered_at, 900_000);
   assert.ok(job.queued_at >= registration.registered_at && job.queued_at < registration.expires_at);
@@ -108,39 +111,46 @@ test("registration rejects unknown fields, blank text, malformed Unicode and inv
   }
   assert.equal(f.calls.length, 0);
   const atLimit = "😀".repeat(2048);
-  const id = await f.register({ question: atLimit, provider: "claude" });
+  const { test_question_id: id } = await f.register({ question: atLimit, provider: "claude" });
   assert.equal(await openQuestion(await importQuestionKey(f.questionEncryptionKey), f.rowFor(id)), atLimit);
   assert.equal(f.rowFor(id).model, CLAUDE.model);
 });
 
-test("user identity comes from the trusted service argument and isolates existing IDs", async (t) => {
+test("trusted identities scope registration and verification independently", async (t) => {
   const f = fixture(t);
-  const id = await f.register();
-  assert.deepEqual(await f.service.registerQuestion(null, { question: QUESTION, owner_id: OWNER }), { status: "unauthorized" });
+  const receipt = await f.register();
+  const args = argumentsFor(receipt);
+  assert.deepEqual(await f.service.registerQuestion(null, { question: QUESTION }), { status: "unauthorized" });
   assert.deepEqual(await f.service.registerQuestion(OTHER_OWNER, { question: QUESTION, owner_id: OWNER }), { status: "invalid_arguments" });
-  assert.deepEqual(await f.service.createJob(undefined, argumentsFor(id, { owner_id: OWNER })), { status: "chat_user_required" });
-  assert.deepEqual(await f.service.createJob({ headers: { "oai-authenticated-user-id": OWNER } }, argumentsFor(id)), { status: "chat_user_required" });
-  assert.deepEqual(await f.service.createJob(OTHER_OWNER, argumentsFor(id, { owner_id: OWNER })), { status: "invalid_arguments" });
-
-  const missingId = crypto.randomUUID();
-  const notFound = await f.service.createJob(OTHER_OWNER, argumentsFor(missingId));
-  assert.deepEqual(notFound, { status: "test_question_not_found" });
-  assert.deepEqual(await f.service.createJob(OTHER_OWNER, argumentsFor(id)), notFound);
-  assert.equal(f.count(), 0);
-  const job = await f.service.createJob(OWNER, argumentsFor(id));
-  assert.equal(job.status, "queued");
-  assert.equal(f.jobFor(job.job_id).owner_id, OWNER);
-  assert.deepEqual(await f.service.createJob(OTHER_OWNER, argumentsFor(id)), notFound);
+  assert.deepEqual(await f.service.verifyRegisteredJob(undefined, args), { status: "chat_user_required" });
+  assert.deepEqual(await f.service.verifyRegisteredJob({ headers: { "oai-authenticated-user-id": OWNER } }, args),
+    { status: "chat_user_required" });
+  assert.deepEqual(await f.service.verifyRegisteredJob(OTHER_OWNER, { ...args, owner_id: OWNER }),
+    { status: "invalid_arguments" });
+  const notFound = { status: "test_question_not_found" };
+  assert.deepEqual(await f.service.verifyRegisteredJob(OTHER_OWNER, args), notFound);
+  assert.deepEqual(await f.service.verifyRegisteredJob(OWNER, { ...args, test_question_id: crypto.randomUUID() }), notFound);
+  assert.equal(f.jobFor(receipt.job_id).owner_id, OWNER);
+  assert.equal(f.count(), 1);
 });
 
-test("validates exact text and options, the empty context and the PoC draft guard", async (t) => {
+test("verifies the exact question and options after claim erases the original ciphertext", async (t) => {
   const f = fixture(t);
-  const id = await f.register({ question: QUESTION, ...CLAUDE });
-  const valid = argumentsFor(id, CLAUDE);
+  const receipt = await f.register({ question: QUESTION, ...CLAUDE });
+  const other = await f.register();
+  const { claimJob } = createClaimService({ db: f.db, questionEncryptionKey: f.questionEncryptionKey });
+  const response = await claimJob({ id: "worker", ownerIds: [OWNER] }, ["claude"]);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).input, { question: QUESTION, context: "", ...CLAUDE });
+  assert.equal(f.rowFor(receipt.test_question_id).question_ciphertext, null);
+  const valid = argumentsFor(receipt, CLAUDE);
   const cases = [
-    [argumentsFor(undefined, CLAUDE), "invalid_arguments"],
     [{ ...valid, test_question_id: "" }, "original_question_unverified"],
-    [{ ...valid, test_question_id: id + "\n" }, "invalid_arguments"],
+    [{ ...valid, test_question_id: receipt.test_question_id + "\n" }, "invalid_arguments"],
+    [{ ...valid, registration_receipt: undefined }, "invalid_arguments"],
+    [{ ...valid, registration_receipt: "x".repeat(65) }, "invalid_arguments"],
+    [{ ...valid, registration_receipt: other.registration_receipt }, "test_question_mismatch"],
+    [{ ...valid, registration_receipt: valid.registration_receipt.replace("v1", "v2") }, "test_question_mismatch"],
     [{ ...valid, context: " " }, "invalid_arguments"],
     [{ ...valid, initial_answer: "\uD800" }, "invalid_arguments"],
     [{ ...valid, initial_answer: "😀".repeat(4096) + "x" }, "invalid_arguments"],
@@ -155,93 +165,41 @@ test("validates exact text and options, the empty context and the PoC draft guar
     [{ ...valid, web_search: 1 }, "invalid_arguments"],
   ];
   for (const [input, status] of cases) {
-    assert.deepEqual(await f.service.createJob(OWNER, input), { status });
+    assert.deepEqual(await f.service.verifyRegisteredJob(OWNER, input), { status });
   }
-  assert.equal(f.count(), 0);
-  const response = await f.service.createJob(OWNER, valid);
-  assert.equal(response.status, "queued");
-  assert.deepEqual(Object.keys(response).sort(), ["job_id", "status"]);
-  const job = f.jobFor(response.job_id);
-  assert.equal(job.registration_id, id);
-  assert.equal(job.provider, CLAUDE.provider);
-  assert.equal(job.state, "queued");
+  const expected = { status: "verified", job_id: receipt.job_id };
+  assert.deepEqual(await Promise.all(Array.from({ length: 3 }, () =>
+    f.makeService().verifyRegisteredJob(OWNER, valid))), [expected, expected, expected]);
+  assert.equal(f.count(), 2);
+  const job = f.jobFor(receipt.job_id);
   assert.equal(job.claim_by - job.queued_at, 12_000);
   assert.equal(job.deadline_at - job.queued_at, 117_000);
-  assert.equal(job.claim_id, null);
-  const row = f.rowFor(id);
-  assert.equal(await openQuestion(await importQuestionKey(f.questionEncryptionKey), row), QUESTION);
-  for (const value of [DRAFT, QUESTION, f.questionEncryptionKey]) {
-    assert.ok(!JSON.stringify([job, row, response, f.calls]).includes(value));
-    assert.ok(f.calls.every(({ args }) => !args.includes(value)));
-  }
+  assert.ok(f.calls.every(({ args }) => !args.includes(DRAFT) && !args.includes(QUESTION) && !args.includes(receipt.registration_receipt)));
+  f.clock.now = job.deadline_at + 86_400_000;
+  assert.deepEqual(await f.service.verifyRegisteredJob(OWNER, valid), { status: "test_question_expired" });
+  assert.equal(f.count(), 2);
 });
 
-test("rejects registration at the expiry boundary and rechecks the verified snapshot before insert", async (t) => {
+test("concurrent registrations enforce the queue limit without leaving an orphan registration", async (t) => {
   const f = fixture(t);
-  const expired = await f.register();
-  const stillValid = await f.register();
-  const expiringDuringVerification = await f.register();
-  f.clock.now = REGISTERED_AT + 899_999;
-  assert.equal((await f.service.createJob(OWNER, argumentsFor(stillValid))).status, "queued");
-
-  f.hooks.before = (statement) => {
-    if (statement.includes("INSERT INTO jobs")) f.clock.now += 1;
-  };
-  assert.deepEqual(await f.service.createJob(OWNER, argumentsFor(expiringDuringVerification)), {
-    status: "test_question_expired",
-  });
-  assert.deepEqual(await f.service.createJob(OWNER, argumentsFor(expired)), { status: "test_question_expired" });
-  assert.equal(f.count(), 1);
-});
-
-test("simultaneously verified requests insert only one Job and preserve its ID on retry", async (t) => {
-  const f = fixture(t);
-  const id = await f.register();
-  const allReady = Promise.withResolvers();
-  let insertsReady = 0;
-  f.hooks.before = async (statement) => {
-    if (!statement.includes("INSERT INTO jobs")) return;
-    insertsReady += 1;
-    if (insertsReady === 3) allReady.resolve();
-    await allReady.promise;
-  };
-
-  const replies = await Promise.all(Array.from({ length: 3 }, () => (
-    f.makeService().createJob(OWNER, argumentsFor(id))
-  )));
-  assert.equal(insertsReady, 3);
-  const [queued, ...duplicates] = [...replies].sort((a, b) => a.status.localeCompare(b.status));
-  assert.equal(queued.status, "queued");
-  assert.deepEqual(duplicates, Array(2).fill({ status: "test_question_already_used", job_id: queued.job_id }));
-  assert.equal(f.count(), 1);
-  f.clock.now += 900_000;
-  assert.deepEqual(await f.service.createJob(OWNER, argumentsFor(id)), {
-    status: "test_question_already_used", job_id: queued.job_id,
-  });
-});
-
-test("enforces the PoC queue limit without counting stale unclaimed work", async (t) => {
-  const f = fixture(t);
-  const ids = await Promise.all(Array.from({ length: 5 }, () => f.register()));
-  const results = await Promise.all(ids.map((id) => f.service.createJob(OWNER, argumentsFor(id))));
-  const fullIndex = results.findIndex(({ status }) => status === "queue_full");
-  assert.notEqual(fullIndex, -1);
+  const results = await Promise.all(Array.from({ length: 5 }, () =>
+    f.makeService().registerQuestion(OWNER, { question: QUESTION })));
+  assert.equal(results.filter(({ status }) => status === "registered").length, 4);
+  assert.equal(results.filter(({ status }) => status === "queue_full").length, 1);
   assert.equal(f.count(), 4);
+  assert.equal(f.sql.prepare("SELECT count(*) AS total FROM question_registrations").get().total, 4);
   f.clock.now += 12_000;
-  assert.equal((await f.service.createJob(OWNER, argumentsFor(ids[fullIndex]))).status, "queued");
+  await f.register();
   assert.equal(f.count(), 5);
 });
 
-test("the active-registration predicate prevents a verified but since-cleared question from enqueueing", async (t) => {
+test("a failed Job insert rolls back the question registration", async (t) => {
   const f = fixture(t);
-  const id = await f.register();
-  f.hooks.before = (statement) => {
-    if (statement.includes("INSERT INTO jobs")) {
-      f.sql.prepare("UPDATE question_registrations SET question_ciphertext = NULL WHERE id = ?").run(id);
-    }
-  };
-  assert.deepEqual(await f.service.createJob(OWNER, argumentsFor(id)), QUEUE_UNAVAILABLE);
+  f.sql.exec(`CREATE TRIGGER reject_test_job BEFORE INSERT ON jobs
+    BEGIN SELECT RAISE(ABORT, 'test insert failure'); END;`);
+  assert.deepEqual(await f.service.registerQuestion(OWNER, { question: QUESTION }), QUEUE_UNAVAILABLE);
   assert.equal(f.count(), 0);
+  assert.equal(f.sql.prepare("SELECT count(*) AS total FROM question_registrations").get().total, 0);
 });
 
 test("encryption and key errors leave no registration and expose no sensitive details", async (t) => {
@@ -258,14 +216,15 @@ test("encryption and key errors leave no registration and expose no sensitive de
   assert.ok(f.calls.every(({ args }) => args.length === 0));
 });
 
-test("decryption fails for the wrong key, tampered ciphertext or swapped registration data", async (t) => {
+test("question ciphertext and receipts fail verification with a wrong key or altered data", async (t) => {
   const f = fixture(t);
-  const id = await f.register();
-  const second = f.rowFor(await f.register());
+  const receipt = await f.register();
+  const second = f.rowFor((await f.register()).test_question_id);
   const wrongKey = f.makeService({ questionEncryptionKey: randomKey() });
-  assert.deepEqual(await wrongKey.createJob(OWNER, argumentsFor(id)), QUEUE_UNAVAILABLE);
+  const args = argumentsFor(receipt);
+  assert.deepEqual(await wrongKey.verifyRegisteredJob(OWNER, args), { status: "test_question_mismatch" });
 
-  const row = f.rowFor(id);
+  const row = f.rowFor(receipt.test_question_id);
   const [version, iv, ciphertext] = JSON.parse(row.question_ciphertext);
   const bytes = atob(ciphertext);
   const changed = btoa(String.fromCharCode(bytes.charCodeAt(0) ^ 1) + bytes.slice(1));
@@ -277,26 +236,7 @@ test("decryption fails for the wrong key, tampered ciphertext or swapped registr
     { web_search: 1 },
     { owner_id: OTHER_OWNER },
   ];
-  const errors = t.mock.method(console, "error", () => {});
-  for (const overrides of variants) {
-    f.hooks.after = (statement, row) => statement.includes("FROM question_registrations AS r")
-      ? { ...row, ...overrides }
-      : row;
-    assert.deepEqual(await f.service.createJob(OWNER, argumentsFor(id)), QUEUE_UNAVAILABLE);
-    assert.equal(f.count(), 0);
-  }
-  assert.equal(errors.mock.callCount(), 0);
-});
-
-test("an uncertain write acknowledgement does not turn a retry into a second Job", async (t) => {
-  const f = fixture(t);
-  const id = await f.register();
-  f.hooks.after = (statement, row) => {
-    if (statement.includes("INSERT INTO jobs")) throw new Error(`synthetic lost acknowledgement ${QUESTION}`);
-    return row;
-  };
-  assert.deepEqual(await f.service.createJob(OWNER, argumentsFor(id)), QUEUE_UNAVAILABLE);
-  const { job_id } = f.sql.prepare("SELECT id AS job_id FROM jobs WHERE registration_id = ?").get(id);
-  assert.deepEqual(await f.service.createJob(OWNER, argumentsFor(id)), { status: "test_question_already_used", job_id });
-  assert.equal(f.count(), 1);
+  const key = await importQuestionKey(f.questionEncryptionKey);
+  for (const overrides of variants) await assert.rejects(() => openQuestion(key, { ...row, ...overrides }));
+  assert.equal(f.count(), 2);
 });
