@@ -18,6 +18,7 @@ import httpx
 from app.auth.profile import valid_token
 from app.domain.enums import Provider, ReasoningEffort
 from app.domain.models import (
+    DEFAULT_REASONING_EFFORT,
     MAX_QUESTION_BYTES,
     PROVIDER_MODELS,
     ProviderOptions,
@@ -237,13 +238,18 @@ def main(argv: list[str] | None = None) -> int:
         help="UTF-8 질문 파일. 생략하면 표준 입력을 EOF까지 읽어요.",
     )
     parser.add_argument(
-        "--provider", type=Provider, choices=list(Provider), default=Provider.GPT
+        "--provider",
+        type=Provider,
+        choices=list(Provider),
+        default=Provider.CLAUDE,
+        help="B Provider. 기본값은 claude예요.",
     )
     parser.add_argument(
         "--reasoning-effort",
         type=ReasoningEffort,
         choices=list(ReasoningEffort),
-        default=ReasoningEffort.MEDIUM,
+        default=DEFAULT_REASONING_EFFORT,
+        help="B 추론 강도. 기본값은 high예요.",
     )
     parser.add_argument(
         "--web-search", action="store_true", help="이 질문의 웹 검색을 허용해요."

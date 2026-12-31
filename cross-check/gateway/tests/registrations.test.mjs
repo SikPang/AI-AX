@@ -24,7 +24,7 @@ function fixture(t, options) {
   const count = () => sql.prepare("SELECT count(*) AS total FROM jobs").get().total;
   const rowFor = (id) => sql.prepare("SELECT * FROM question_registrations WHERE id = ?").get(id);
   const jobFor = (id) => sql.prepare("SELECT * FROM jobs WHERE id = ?").get(id);
-  const register = async (input = { question: QUESTION }) => {
+  const register = async (input = { question: QUESTION, ...GPT }) => {
     const receipt = await service.registerQuestion(OWNER, input);
     assert.equal(receipt.status, "registered");
     return receipt;
@@ -37,7 +37,7 @@ function argumentsFor(receipt, options = {}) {
   return { test_question_id, registration_receipt, question: QUESTION, context: "", initial_answer: DRAFT, ...GPT, ...options };
 }
 
-test("registers encrypted verbatim text with PoC option defaults and receipt keys", async (t) => {
+test("registers encrypted verbatim text with default GPT and Claude models and high effort", async (t) => {
   const f = fixture(t);
   const receipt = await f.service.registerQuestion(OWNER, { question: QUESTION });
   assert.deepEqual(Object.keys(receipt).sort(), ["expires_at", "job_id", "registration_receipt", "status", "test_question_id"]);
@@ -46,15 +46,17 @@ test("registers encrypted verbatim text with PoC option defaults and receipt key
 
   const row = f.rowFor(receipt.test_question_id);
   assert.equal(row.owner_id, OWNER);
-  assert.equal(row.provider, GPT.provider);
-  assert.equal(row.model, GPT.model);
-  assert.equal(row.reasoning_effort, GPT.reasoning_effort);
+  assert.equal(row.provider, "claude");
+  assert.equal(row.model, "claude-sonnet-5-6");
+  assert.equal(row.reasoning_effort, "high");
   assert.equal(row.web_search, 0);
   assert.equal(row.registered_at, REGISTERED_AT);
   const key = await importQuestionKey(f.questionEncryptionKey);
   assert.equal(key.extractable, false);
   assert.equal(await openQuestion(key, row), QUESTION);
-  const second = f.rowFor((await f.register()).test_question_id);
+  const second = f.rowFor((await f.register({ question: QUESTION, provider: "gpt" })).test_question_id);
+  assert.equal(second.model, "gpt-6.2-sol");
+  assert.equal(second.reasoning_effort, "high");
   const [, firstIv] = JSON.parse(row.question_ciphertext);
   const [, secondIv] = JSON.parse(second.question_ciphertext);
   assert.notEqual(firstIv, secondIv);
@@ -113,7 +115,7 @@ test("registration rejects unknown fields, blank text, malformed Unicode and inv
   const atLimit = "😀".repeat(2048);
   const { test_question_id: id } = await f.register({ question: atLimit, provider: "claude" });
   assert.equal(await openQuestion(await importQuestionKey(f.questionEncryptionKey), f.rowFor(id)), atLimit);
-  assert.equal(f.rowFor(id).model, CLAUDE.model);
+  assert.equal(f.rowFor(id).model, "claude-sonnet-5-6");
 });
 
 test("trusted identities scope registration and verification independently", async (t) => {

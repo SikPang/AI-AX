@@ -49,8 +49,40 @@ async def register(client, **overrides):
     )
 
 
+@pytest.mark.parametrize(
+    ("arguments", "options"),
+    [
+        (
+            ["--provider", "gpt"],
+            {
+                "provider": "gpt",
+                "model": "gpt-6.2-sol",
+                "reasoning_effort": "high",
+                "web_search": False,
+            },
+        ),
+        (
+            [],
+            {
+                "provider": "claude",
+                "model": "claude-sonnet-5-6",
+                "reasoning_effort": "high",
+                "web_search": False,
+            },
+        ),
+        (
+            ["--provider", "claude", "--reasoning-effort", "medium", "--web-search"],
+            {
+                "provider": "claude",
+                "model": "claude-sonnet-5-6",
+                "reasoning_effort": "medium",
+                "web_search": True,
+            },
+        ),
+    ],
+)
 def test_cli_preserves_file_bytes_and_emits_the_chat_message(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, arguments, options
 ):
     path = tmp_path / "question.txt"
     path.write_bytes(QUESTION.encode("utf-8"))
@@ -72,7 +104,7 @@ def test_cli_preserves_file_bytes_and_emits_the_chat_message(
         assert "X-CrossCheck-Worker-Token" not in request.headers
         assert json.loads(request.content) == {
             "question": QUESTION,
-            **OPTIONS.model_dump(mode="json"),
+            **options,
         }
         return httpx.Response(201, json=receipt(registration_id))
 
@@ -83,20 +115,7 @@ def test_cli_preserves_file_bytes_and_emits_the_chat_message(
         return client(**kwargs, transport=httpx.MockTransport(send))
 
     monkeypatch.setattr(httpx, "AsyncClient", make_client)
-    assert (
-        cli.main(
-            [
-                "--question-file",
-                str(path),
-                "--provider",
-                "claude",
-                "--reasoning-effort",
-                "high",
-                "--web-search",
-            ]
-        )
-        == 0
-    )
+    assert cli.main(["--question-file", str(path), *arguments]) == 0
     captured = capsys.readouterr()
     _, block = captured.out.split("`````json\n")
     payload = json.loads(block.removesuffix("`````\n"))
@@ -105,7 +124,7 @@ def test_cli_preserves_file_bytes_and_emits_the_chat_message(
         "registration_receipt": REGISTRATION_RECEIPT,
         "question": QUESTION,
         "context": "",
-        **OPTIONS.model_dump(mode="json"),
+        **options,
     }
     assert "도구를 호출하거나 B의 결과를 보기 전에" in captured.out
     assert f"접수된 B Job {JOB_ID}" in captured.err

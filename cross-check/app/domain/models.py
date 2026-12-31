@@ -25,9 +25,14 @@ Utf8Text = Annotated[str, AfterValidator(validate_utf8)]
 
 
 PROVIDER_MODELS = {
-    Provider.GPT: "gpt-6.1-sol",
-    Provider.CLAUDE: "claude-sonnet-5-5",
+    Provider.GPT: "gpt-6.2-sol",
+    Provider.CLAUDE: "claude-sonnet-5-6",
 }
+SUPPORTED_MODELS = {
+    Provider.GPT: frozenset({PROVIDER_MODELS[Provider.GPT], "gpt-6.1-sol"}),
+    Provider.CLAUDE: frozenset({PROVIDER_MODELS[Provider.CLAUDE], "claude-sonnet-5-5"}),
+}
+DEFAULT_REASONING_EFFORT = ReasoningEffort.HIGH
 
 
 class ProviderOptions(BaseModel):
@@ -35,12 +40,12 @@ class ProviderOptions(BaseModel):
 
     provider: Provider
     model: str
-    reasoning_effort: ReasoningEffort = ReasoningEffort.MEDIUM
+    reasoning_effort: ReasoningEffort = DEFAULT_REASONING_EFFORT
     web_search: StrictBool = False
 
     @model_validator(mode="after")
     def validate_provider_model(self) -> Self:
-        if self.model != PROVIDER_MODELS[self.provider]:
+        if self.model not in SUPPORTED_MODELS[self.provider]:
             raise ValueError("Invalid provider-model combination")
 
         return self

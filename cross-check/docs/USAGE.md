@@ -18,8 +18,10 @@ node gateway/scripts/build-sites.mjs
 승인된 `chatgpt.site` 호스트 이름을 `CROSSCHECK_TRUSTED_SITES_HOST`, 같은 HTTPS 출처를 `CROSSCHECK_SITES_URL`로 설정해요. Sites 서비스 토큰과 등록 토큰은 터미널의 숨김 입력으로 사용하거나 각각 `CROSSCHECK_SITES_TOKEN`, `CROSSCHECK_REGISTRATION_TOKEN`으로 비밀 관리 도구에서 주입해요.
 
 ```sh
-uv run --locked python -m app.register_question --question-file question.txt --provider gpt --reasoning-effort medium
+uv run --locked python -m app.register_question --question-file question.txt
 ```
+
+B의 기본 모델은 Claude Sonnet 5.6이고 추론 강도는 `high`예요. `--provider gpt`를 붙이면 GPT-6.2 Sol의 `high`를 사용해요. 추론 강도는 `--reasoning-effort`로 바꿀 수 있어요.
 
 `--question-file`을 생략하면 표준 입력의 끝까지 읽어요. 파일의 CRLF, 앞뒤 공백, 마지막 줄바꿈을 유지해요. 웹 검색을 허용하려면 `--web-search`를 붙여요.
 

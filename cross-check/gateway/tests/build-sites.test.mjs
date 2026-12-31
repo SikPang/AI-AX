@@ -22,7 +22,7 @@ test("Sites artifact loads the Gateway and applies journaled SQL one statement a
   assert.deepEqual(hosting, template);
   assert.deepEqual((await readdir(dist)).sort(), [".openai", "server"]);
 
-  const { db, sql } = createTestDatabase(t, { schema: "" });
+  const { db, sql, clock } = createTestDatabase(t, { schema: "" });
   const drizzle = new URL("drizzle/", metadata);
   const journal = JSON.parse(await readFile(new URL("meta/_journal.json", drizzle), "utf8"));
   for (const migration of journal.entries) {
@@ -35,12 +35,18 @@ test("Sites artifact loads the Gateway and applies journaled SQL one statement a
   assert.deepEqual(sql.prepare("PRAGMA foreign_key_check").all(), []);
 
   const { default: gateway } = await import(new URL("server/index.js", dist));
-  assert.equal(typeof gateway.scheduled, "function");
   const token = "b".repeat(64);
+  const owner = "fixture-owner";
+  const expired = crypto.randomUUID();
+  sql.prepare(`INSERT INTO question_registrations
+    (id, owner_id, question_ciphertext, provider, model, reasoning_effort, web_search, registered_at)
+    VALUES (?, ?, 'fixture-envelope', 'gpt', 'gpt-6.1-sol', 'medium', 0, ?)`).run(expired, owner, clock.now);
+  const registration = (id) => sql.prepare("SELECT * FROM question_registrations WHERE id = ?").get(id);
+  clock.now = registration(expired).expires_at;
   const env = {
     DB: db,
     CROSSCHECK_REGISTRATION_TOKEN: token,
-    CROSSCHECK_REGISTRATION_OWNER_ID: "fixture-owner",
+    CROSSCHECK_REGISTRATION_OWNER_ID: owner,
     CROSSCHECK_QUESTION_ENCRYPTION_KEY: randomKey(),
     CROSSCHECK_RESULT_ENCRYPTION_KEY: randomKey(),
   };
@@ -54,14 +60,16 @@ test("Sites artifact loads the Gateway and applies journaled SQL one statement a
     "x-crosscheck-registration-version": "2",
   });
   assert.equal(answer.status, 201);
-  assert.equal((await answer.json()).status, "registered");
+  const registered = await answer.json();
+  assert.equal(registered.status, "registered");
+  assert.equal(registration(expired).question_ciphertext, null);
+  assert.ok(registration(registered.test_question_id).question_ciphertext);
 
   const mcp = await call("/mcp", {
     jsonrpc: "2.0", id: 1, method: "tools/call",
     params: { name: "get_crosscheck_result", arguments: {} },
   }, { "oai-authenticated-user-id": "fixture-owner" });
   assert.equal((await mcp.json()).result.structuredContent.status, "chat_user_required");
-  await gateway.scheduled({}, env);
 
   await writeFile(manifestPath, JSON.stringify({ ...hosting, project_id: "synthetic-project-id" }));
   assert.equal(await buildSites(dist, manifestPath), true);

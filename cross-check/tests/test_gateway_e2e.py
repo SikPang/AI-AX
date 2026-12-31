@@ -19,12 +19,6 @@ from app.worker.worker import Worker
 BRIDGE = Path(__file__).resolve().parents[1] / "gateway/tests/worker-e2e.mjs"
 QUESTION = " 원문 질문\r\n😀 "
 DRAFT = "합성 A 최초 답변"
-OPTIONS = {
-    "provider": "gpt",
-    "model": "gpt-6.1-sol",
-    "reasoning_effort": "medium",
-    "web_search": False,
-}
 
 
 @asynccontextmanager
@@ -93,7 +87,18 @@ def result_payload(response):
 
 
 @pytest.mark.asyncio
-async def test_parallel_registration_through_worker_and_recovery_with_lost_responses():
+@pytest.mark.parametrize(
+    ("provider", "model", "effort"),
+    [
+        (Provider.GPT, "gpt-6.2-sol", "high"),
+        (Provider.CLAUDE, "claude-sonnet-5-6", "high"),
+        (Provider.GPT, "gpt-6.1-sol", "medium"),
+    ],
+)
+async def test_parallel_registration_through_worker_and_recovery_with_lost_responses(
+    provider, model, effort
+):
+    options = ProviderOptions(provider=provider, model=model, reasoning_effort=effort)
     jobs = []
     completions = []
     acknowledgements = []
@@ -144,7 +149,7 @@ async def test_parallel_registration_through_worker_and_recovery_with_lost_respo
                 sites_token="mocked-sites-gate",
                 registration_token=secrets["registrationToken"],
                 question=QUESTION,
-                options=ProviderOptions.model_validate(OPTIONS),
+                options=options,
             )
             lookup = {"test_question_id": registered.registration_id}
             queue = QueueClient(
@@ -152,12 +157,10 @@ async def test_parallel_registration_through_worker_and_recovery_with_lost_respo
                 "https://local-test.chatgpt.site",
                 "mocked-sites-gate",
                 secrets["workerToken"],
-                {Provider.GPT},
+                {provider},
                 trusted_host="local-test.chatgpt.site",
             )
-            worker = Worker(
-                queue, Orchestrator({Provider.GPT: CountingMockProvider(0.18)})
-            )
+            worker = Worker(queue, Orchestrator({provider: CountingMockProvider(0.18)}))
             job = await queue.claim()
             assert str(job.job_id) == registered.job_id
             async with asyncio.TaskGroup() as tasks:
@@ -175,7 +178,7 @@ async def test_parallel_registration_through_worker_and_recovery_with_lost_respo
                             "initial_answer": DRAFT,
                             "registration_receipt": registered.verification_receipt,
                         }
-                        | OPTIONS
+                        | options.model_dump(mode="json")
                     )
                     waiting = await exchange(
                         tool_message(
@@ -210,6 +213,7 @@ async def test_parallel_registration_through_worker_and_recovery_with_lost_respo
         stored = await exchange({"action": "inspect"})
 
     [executed] = jobs
+    assert executed.options == options
     assert executed.question == QUESTION
     assert executed.context == ""
     assert DRAFT not in repr(executed)

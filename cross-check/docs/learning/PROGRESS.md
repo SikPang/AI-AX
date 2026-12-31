@@ -18,6 +18,7 @@
 | 정식 Claude 운영 검증 | 개인 구독, 일반 Chat·운영 D1·Worker 기록 대조 | `b_complete`, A·B 답변 일치, 추가 Claude 세션 없이 저장 결과 재조회 확인 |
 | Sites 만료 정리 | 질문 등록 성공 뒤 기존 정리 배치 실행 | 운영 D1에서 만료 암호문 제거와 유효한 메타데이터·신규 등록 보존 확인 |
 | A·B 병렬 실행 | 등록에서 B Job을 생성하고, MCP에서 원문 검증 후 동일 Job 조회 | 정식 Site 버전 7 배포, 등록 프로토콜 2 연결 확인, 병렬 배포의 GPT·Claude 운영 E2E 재검증 미완료 |
+| B 모델 기본값과 운영 경로 정리 | 기본 Claude Sonnet 5.6 `high`, GPT 선택 시 GPT-6.2 Sol `high` | 정식 비공개 Site 버전 8 배포, 기존 D1 등록·Job·결과 보존 확인 |
 
 ## 구성 요소별 구현
 
@@ -43,9 +44,9 @@
 
 | 구분 | 대상 | 확인 내용 |
 | --- | --- | --- |
-| 제거 후보 | [FastAPI 초기 서버](../../app/main.py), [헬스 체크 테스트](../../tests/test_health.py), [FastAPI·Uvicorn 의존성](../../pyproject.toml) | 로컬 API는 `/health`만 제공해요. 정식 등록 CLI, Worker, Gateway에서 호출하지 않아요. `Pydantic`과 `HTTPX`는 정식 경로에서 계속 사용해요. |
-| 제거 후보 | [Sites 신원 확인 Probe](../../gateway/sites-identity-probe.mjs) | 초기 운영 연결에서 신원 전달을 확인할 때 쓴 코드예요. 정식 Site는 검증된 Origin을 사용하고 Probe용 환경 변수 3개가 없어요. Probe 영수증 복호화 함수는 현재 자동화 테스트에서만 호출해요. 실제 Chat 요청의 신원 검증은 [별도 어댑터](../../gateway/sites-identity.mjs)가 수행해요. |
-| 제거 후보 | [Gateway 예약 어댑터](../../gateway/index.mjs) | 정식 Site의 연결된 예약 작업은 0개예요. 만료 정리는 등록 성공 뒤 직접 호출하는 [정리 함수](../../gateway/cleanup.mjs)가 처리해요. 기존 어댑터 호출은 로컬 테스트에서 다뤄요. |
+| 제거 완료 | FastAPI 초기 서버, 헬스 체크 테스트, FastAPI·Uvicorn 직접 의존성 | 초기 서버는 `/health`만 제공했고 정식 등록 CLI, Worker, Gateway에서 쓰지 않았어요. Uvicorn은 Claude Agent SDK의 MCP 패키지가 요구하는 간접 의존성으로 설치돼요. |
+| 제거 완료 | Sites 신원 확인 Probe | 초기 연결에 쓰던 진단 경로를 제거했어요. 실제 Chat 요청의 신원은 [운영 어댑터](../../gateway/sites-identity.mjs)가 검증해요. |
+| 제거 완료 | Gateway 예약 어댑터 | 정식 Site에 연결된 예약 작업은 0개였어요. 만료 데이터는 등록 성공 뒤 호출되는 [정리 함수](../../gateway/cleanup.mjs)가 제거해요. |
 | 운영 보조 | [GPT 최초 로그인·재동의](../../app/auth/siwc.py), [로컬 콜백](../../app/auth/loopback.py) | 평상시 Worker는 기존 로그인 프로필에서 액세스 토큰을 읽거나 갱신해요. `sign_in()`은 Worker 시작 경로에서 호출되지 않지만 최초 프로필 발급과 재동의에 필요해요. |
 | 공개 계약 | [명시적 취소](../../gateway/README.md#명시적-취소와-상태-조회)와 [MCP 버전 호환](../../gateway/mcp.mjs) | 정식 등록 CLI와 MCP 도구에는 취소 호출이 없어요. Gateway는 소유자용 취소 API를 제공하며 Worker는 실행 전과 실행 중에 상태 API를 사용해요. 레거시 MCP 호환은 현재 운영 클라이언트의 사용 여부가 확인되지 않았어요. |
 | 개발 검증 | [모의 Provider](../../app/providers/mock.py), [Python과 Gateway 간 로컬 연결](../../gateway/tests/worker-e2e.mjs) | 운영 추론에는 사용하지 않아요. 실제 모델 요청 없이 등록, 청구, 결과 저장 및 재조회 흐름을 검증해요. |

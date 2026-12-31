@@ -40,6 +40,8 @@ HTTP `Origin`이 있으면 `createGateway({ allowedMcpOrigins })`에 명시된 O
 | 소유권 | PoC Site 전용 등록 토큰으로 접근 | Gateway의 등록 토큰이 `CROSSCHECK_REGISTRATION_OWNER_ID`에 매핑되고, MCP 호출의 검증된 Site별 사용자 ID와 일치해야 해요. |
 | 원문과 Chat 입력 | 파일 또는 `/done` 방식의 입력, PoC 전용 메시지 | 정확한 원문, 등록 ID, 등록 영수증, 설정, 빈 `context`를 출력해요. Chat은 B 결과를 확인하기 전에 `initial_answer`를 작성해요. |
 
+모델과 추론 강도를 생략하면 Claude Sonnet 5.6과 `high`를 사용해요. `provider`만 `gpt`로 지정하면 GPT-6.2 Sol의 `high`를 사용해요. 기존 등록은 생성 당시의 모델과 추론 설정으로 처리해요.
+
 등록과 Worker는 동일한 HTTPS Origin 검증, 프록시·리다이렉션 차단, 응답 크기 및 JSON 검증을 사용해요. 등록 POST는 자동 재시도하지 않아요. 성공 응답이 유실된 경우 B Job이 이미 접수됐을 수 있어요. 구버전 CLI의 등록 요청은 B를 시작하기 전에 HTTP 409로 거부돼요. 기존에 저장된 결과는 `get_crosscheck_result`로 복구할 수 있어요. [CLI 실행 방법](../docs/USAGE.md#질문-등록)
 
 ## Sites 빌드와 운영 연결
@@ -51,18 +53,16 @@ node gateway/scripts/build-sites.mjs
 node --test gateway/tests/build-sites.test.mjs
 ```
 
-`gateway/dist/server/index.js`는 Worker ESM 진입점이에요. `gateway/dist/.openai/hosting.json`은 MCP와 `DB` 바인딩을 선언해요. `gateway/dist/.openai/drizzle/`에는 정식 SQL 두 건과 적용 순서를 담은 저널이 포함돼요. `0001_initial`은 테이블·인덱스·Trigger를 만들고, `0002_terminal_deadlines`는 종료 기한을 검사하는 Trigger를 추가해요. 각 Trigger 본문은 하나의 SQLite 문으로 패키징해요. [Drizzle SQL 구분자 문서](https://orm.drizzle.team/docs/drizzle-config-file#breakpoints)
+`gateway/dist/server/index.js`는 Worker ESM 진입점이에요. `gateway/dist/.openai/hosting.json`은 MCP와 `DB` 바인딩을 선언해요. `gateway/dist/.openai/drizzle/`에는 정식 SQL과 적용 순서를 담은 저널이 포함돼요. `0001_initial`은 테이블·인덱스·Trigger를 만들고, `0002_terminal_deadlines`는 종료 기한을 검사하는 Trigger를 추가해요. `0003_model_defaults`는 등록·Job·실행 결과를 보존하면서 허용 모델을 확장해요. 각 Trigger 본문은 하나의 SQLite 문으로 패키징해요. [Drizzle SQL 구분자 문서](https://orm.drizzle.team/docs/drizzle-config-file#breakpoints)
 
 공용 Git 소스의 매니페스트에는 Site ID를 포함하지 않아요. 비공개 배포에는 `gateway/`를 별도 Site 소스 루트로 사용하고 그 Site의 `project_id`를 Site 전용 `.openai/hosting.json`에 설정한 뒤 빌드해요. 정식 Site의 D1 바인딩과 마이그레이션 대상이 맞는지 확인한 뒤 Sites 게시 경로로 적용해요. 정식 Site에는 별도의 비밀 바인딩과 D1을 준비해요. PoC 마이그레이션 이력은 [Git 이력](https://github.com/SikPang/AI-AX/blob/37c5a5de8ac44a347efaaba67f040b82f589a2ca/cross-check/poc/sites-mcp/drizzle/0001_crosscheck_jobs.sql)에 남아 있어요.
 
 운영 연결에서 확인할 항목이에요.
 
 1. 정식 Site를 소유자 전용으로 설정하고, 인증된 Sites MCP 경로에서 받은 Site별 사용자 ID의 출처를 확인해요. 외부 제공 신원 헤더, 비인증 요청, CLI·Worker 서비스 접근이 Chat 사용자 신원으로 처리되지 않아야 해요.
-2. 확인값을 복호화해 얻은 사이트 범위 지문을 `CROSSCHECK_REGISTRATION_OWNER_ID`와 Worker 자격 증명의 `ownerIds`에 설정해요. 등록 토큰, Worker 토큰, 질문 키와 결과 키는 별도 비밀로 설정해요.
-3. 위 조건을 검증한 뒤 `CROSSCHECK_VERIFIED_SITES_ORIGIN`을 설정하고 Probe 설정을 제거해요. 재배포 이후 소유자의 읽기 전용 호출로 확인해요. 해당 Site의 소유자 전용 접근 정책을 유지해요.
-4. 승인된 정식 Site에서 D1 적용과 예약 정리 호출을 각각 확인해요. 모의 환경을 넘어서는 첫 교차 검증은 별도 모델 호출 승인 뒤 비민감 질문 한 건으로 진행해요.
-
-운영 신원 확인에는 `CROSSCHECK_SITES_PROBE_ID`, `CROSSCHECK_SITES_PROBE_EXPIRES_AT`, 독립적인 `CROSSCHECK_SITES_PROBE_KEY`를 임시로 설정해요. 로그 수집에 의존하지 않도록, 소유자가 정식 플러그인에서 확인 ID로 `get_crosscheck_result`를 호출하면 `identity_probe_receipt`를 암호화해 돌려줘요. 확인값은 Site·Probe ID·유효기간에 결합되며, 원본 사용자 ID·이메일·토큰은 응답과 로그에서 제외돼요. 확인 호출 자체는 권한을 부여하거나 Job을 생성하지 않아요. 운영 어댑터는 만료 전 확인값과 비인증·서비스 인증의 진입 테스트를 확인한 뒤 연결하고, 검증을 마치면 임시 설정을 제거해요. 일반 Chat 도구는 신원 연결 전까지 `chat_user_required`를 반환해요.
+2. 확인한 사이트 범위 지문을 `CROSSCHECK_REGISTRATION_OWNER_ID`와 Worker 자격 증명의 `ownerIds`에 설정해요. 등록 토큰, Worker 토큰, 질문 키와 결과 키는 별도 비밀로 설정해요.
+3. 위 조건을 검증한 뒤 `CROSSCHECK_VERIFIED_SITES_ORIGIN`을 설정하고, 소유자 전용 접근 정책을 유지해요. 재배포 뒤 소유자의 읽기 전용 호출로 확인해요. 신원이 연결되기 전에는 `chat_user_required`를 반환해요.
+4. 승인된 정식 Site에서 D1 적용과 등록 후 만료 정리를 확인해요. 모의 환경을 넘어서는 첫 교차 검증은 별도 모델 호출 승인 뒤 비민감 질문 한 건으로 진행해요.
 
 ### Mac의 운영 접속값
 
@@ -101,7 +101,7 @@ Worker는 Provider를 호출하기 전에 Claim을 확인하고 실행 중에는
 
 운영 D1의 기존 완료 실행 5건 모두 결과 만료 시각은 저장 후 10분, 메타데이터 만료 시각은 종료 후 24시간으로 기록돼 있었어요. 18:33:50(한국시간)에 5건 모두 결과 만료를 넘겼고, 5건 모두 `result_ciphertext`가 남아 있었어요. 가장 최근 실행을 만료 전후에 조회하니 `b_complete`에서 `result_expired`로 바뀌었어요. 관측 당시 24시간이 지난 실행은 없었고 최초 만료 예정은 2027-01-01 12:36:29(한국시간)이었어요. 10분 경계의 암호문 제거와 24시간 경계의 Job·완료 레코드 삭제는 로컬 SQLite 테스트에서 확인했어요.
 
-정식 Site에서 확인한 연결된 예약 작업은 0개였어요. 로컬에서는 기존 `scheduled` 어댑터와 변경된 등록 경로의 정리 범위, 등록 실패와 Worker 폴링의 미호출을 검증했어요.
+정식 Site에서 연결된 예약 작업은 0개였어요. 로컬에서는 정식 빌드와 등록 경로에서 만료 데이터만 정리하고 등록 실패와 Worker 폴링에서는 정리를 시작하지 않는 것을 검증했어요.
 
 2026-12-31에 정식 Site 버전 6으로 배포한 뒤 합성 질문 한 건을 등록했어요. 운영 D1에서 만료된 결과 암호문 5건과 질문 암호문 2건이 `NULL`로 바뀌었고, 24시간 기한이 남은 Job·완료 레코드 5건과 신규 질문 암호문은 보존됐어요. 운영 표본에 기한이 지난 실행 메타데이터나 유효한 기존 결과 본문은 없었어요. 합성 질문의 Job은 생성하지 않았어요.
 

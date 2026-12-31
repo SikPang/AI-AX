@@ -57,7 +57,7 @@ def result_with_evidence(result_data: dict[str, object]) -> ProviderResult:
 def test_provider_options_defaults() -> None:
     options = ProviderOptions(provider=Provider.GPT, model="gpt-6.1-sol")
 
-    assert options.reasoning_effort is ReasoningEffort.MEDIUM
+    assert options.reasoning_effort is ReasoningEffort.HIGH
     assert options.web_search is False
 
 

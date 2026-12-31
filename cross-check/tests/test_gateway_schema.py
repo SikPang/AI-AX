@@ -141,6 +141,56 @@ def test_gateway_schema_has_only_registered_input_jobs_and_results(db):
     assert not db.execute("PRAGMA foreign_key_check").fetchall()
 
 
+def test_model_migration_preserves_existing_queue_and_completion_rows():
+    with closing(connect(":memory:")) as db:
+        for name in ("0001_initial", "0002_terminal_deadlines"):
+            db.executescript((MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8"))
+
+        completed_registration = register(db)
+        completed_job = queue_job(db, completed_registration)
+        execution = save_result(db, claim_job(db))
+        db.execute(
+            "UPDATE question_registrations SET question_ciphertext = NULL WHERE id = ?",
+            (completed_registration,),
+        )
+        db.execute(
+            "UPDATE job_results SET result_ciphertext = NULL WHERE job_id = ?",
+            (completed_job,),
+        )
+        queue_job(db, register(db))
+        queue_job(db, register(db, provider="claude"), provider="claude")
+        assert claim_job(db, provider="claude")["state"] == "claimed"
+
+        def snapshot():
+            return [
+                db.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
+                for table in ("question_registrations", "jobs", "job_results")
+            ]
+
+        previous = snapshot()
+        migration = (MIGRATIONS / "0003_model_defaults.sql").read_text(encoding="utf-8")
+        db.executescript("BEGIN;\n" + migration + "\nCOMMIT;")
+
+        assert snapshot() == previous
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        with pytest.raises(sqlite3.IntegrityError, match="remove the job"):
+            db.execute(
+                "DELETE FROM job_results WHERE execution_id = ?",
+                (execution["execution_id"],),
+            )
+
+        for provider, model in (
+            ("gpt", "gpt-6.2-sol"),
+            ("claude", "claude-sonnet-5-6"),
+        ):
+            registration = register(
+                db, provider=provider, model=model, reasoning_effort="high"
+            )
+            queue_job(db, registration, provider=provider)
+        with pytest.raises(sqlite3.IntegrityError):
+            register(db, provider="claude", model="gpt-6.2-sol")
+
+
 @pytest.mark.parametrize(
     ("query", "index"),
     [

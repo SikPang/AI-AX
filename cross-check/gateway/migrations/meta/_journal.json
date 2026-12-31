@@ -15,6 +15,13 @@
       "when": 1798628400000,
       "tag": "0002_terminal_deadlines",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798729200000,
+      "tag": "0003_model_defaults",
+      "breakpoints": true
     }
   ]
 }

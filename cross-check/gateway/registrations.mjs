@@ -1,6 +1,6 @@
 import {
   DB_NOW_MS, EXECUTION_AND_RETURN_MS, MAX_DRAFT_BYTES, PICKUP_MS, REASONING_EFFORTS, VISIBLE_JOB,
-  isAuthenticatedId, isWireUuid, modelForProvider, validText,
+  isAuthenticatedId, isProviderModel, isWireUuid, modelForProvider, validText,
 } from "./contracts.mjs";
 import {
   MAX_QUESTION_BYTES, MAX_REGISTRATION_RECEIPT_BYTES, importQuestionKey, sealQuestion,
@@ -52,10 +52,9 @@ function parseRegistration(input) {
       !Object.hasOwn(input, "question") || !validText(input.question, MAX_QUESTION_BYTES)) {
     return null;
   }
-  const { question, provider = "gpt", reasoning_effort = "medium", web_search = false } = input;
-  const expectedModel = modelForProvider(provider);
-  const { model = expectedModel } = input;
-  if (!expectedModel || expectedModel !== model ||
+  const { question, provider = "claude", reasoning_effort = "high", web_search = false } = input;
+  const { model = modelForProvider(provider) } = input;
+  if (!isProviderModel(provider, model) ||
       !REASONING_EFFORTS.includes(reasoning_effort) || typeof web_search !== "boolean") {
     return null;
   }

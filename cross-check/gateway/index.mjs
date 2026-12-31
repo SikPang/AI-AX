@@ -8,7 +8,6 @@ import { cancelOwnedJob, readWorkerJob } from "./job-state.mjs";
 import { handleMcp } from "./mcp.mjs";
 import { createRegistrationService } from "./registrations.mjs";
 import { createResultService } from "./results.mjs";
-import { probeSitesIdentity } from "./sites-identity-probe.mjs";
 import { verifySitesOwner } from "./sites-identity.mjs";
 import { validStorageKeys } from "./storage-cipher.mjs";
 import { MAX_WAIT_MS, runToolCall } from "./wait-for-result.mjs";
@@ -74,10 +73,6 @@ export function createGateway({
   const origins = new Set(allowedMcpOrigins);
 
   return {
-    async scheduled(_event, env) {
-      await cleanupExpiredData(env.DB);
-    },
-
     async fetch(request, env = {}, ctx) {
       const { pathname } = new URL(request.url);
       if (!POST_ROUTES.has(pathname)) return emptyResponse(404);
@@ -96,21 +91,18 @@ export function createGateway({
         return handleOwner(pathname, request, env, services, ctx);
       }
       if (pathname !== MCP_PATH) return handleWorker(pathname, request, env, services);
-      return handleMcp(request, origins, async (name, args) => {
-        const probe = await probeSitesIdentity(request, env, name, args);
-        return probe ?? runToolCall({
-          name,
-          args,
-          verifyOwner: () => authenticateChat(request, env, verifyChatIdentity),
-          verifyRegisteredJob: validStorageKeys(services)
-            ? createRegistrationService(services).verifyRegisteredJob
-            : () => ({ status: "queue_unavailable" }),
-          results: createResultService(services),
-          requestSignal: request.signal,
-          waitTimeoutMs,
-          pollIntervalMs,
-        });
-      });
+      return handleMcp(request, origins, (name, args) => runToolCall({
+        name,
+        args,
+        verifyOwner: () => authenticateChat(request, env, verifyChatIdentity),
+        verifyRegisteredJob: validStorageKeys(services)
+          ? createRegistrationService(services).verifyRegisteredJob
+          : () => ({ status: "queue_unavailable" }),
+        results: createResultService(services),
+        requestSignal: request.signal,
+        waitTimeoutMs,
+        pollIntervalMs,
+      }));
     },
   };
 }

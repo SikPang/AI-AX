@@ -5,7 +5,6 @@ import { cleanupExpiredData } from "../cleanup.mjs";
 import { METADATA_TTL_MS } from "../contracts.mjs";
 import gatewayWithoutIdentity, { createGateway } from "../index.mjs";
 import { createRegistrationService } from "../registrations.mjs";
-import { openSitesProbeReceipt } from "../sites-identity-probe.mjs";
 import { fingerprintSitesIdentity } from "../sites-identity.mjs";
 import { CLAUDE, GPT, receiptFor, successResult } from "./completion-fixture.mjs";
 import { createTestDatabase, randomKey } from "./database-fixture.mjs";
@@ -271,6 +270,8 @@ test("MCP negotiation, routing and request validation keep the queue private", T
   const listing = (await listed.json()).result;
   assert.equal(listing.resultType, "complete");
   assert.deepEqual(listing.tools.map(({ name }) => name), ["crosscheck", "get_crosscheck_result"]);
+  assert.deepEqual(listing.tools[0].inputSchema.properties.model.enum,
+    ["gpt-6.2-sol", "gpt-6.1-sol", "claude-sonnet-5-6", "claude-sonnet-5-5"]);
   assert.equal((await f.rpc("tools/list", {}, { headers: { origin: "null" } })).status, 403);
   assert.equal((await f.rpc("tools/list", {}, { headers: { "mcp-method": "tools/call" } })).status, 400);
   assert.equal((await f.rpc("tools/list", {
@@ -644,7 +645,7 @@ test("cleanup uses the claimed Job deadline even when invoked long after timeout
   await status(await cancel(f, id), 200, { job_id: job.id, state: "timed_out" });
   assert.equal(storedJob(f, id).state, "claimed");
   f.clock.now += METADATA_TTL_MS - 1;
-  await gatewayWithoutIdentity.scheduled({}, f.env);
+  await cleanupExpiredData(f.db);
   assert.equal(storedJob(f, id).state, "timed_out");
   assert.equal(storedJob(f, id).finished_at, job.deadline_at);
   await status(await f.worker(COMPLETE, receiptFor(job.id)), 409, "result_rejected");
@@ -810,54 +811,6 @@ test("a completion in progress cannot defeat the execution deadline and cleanup"
   await status(await reply, 409, "result_rejected");
   assert.equal(f.sql.prepare("SELECT count(*) AS count FROM job_results").get().count, 0);
   assert.equal(storedJob(f, id).finished_at, job.deadline_at);
-});
-
-test("the expiring Sites probe issues an opaque observation without granting access", TIME_LIMIT, async (t) => {
-  const f = fixture(t);
-  const test_question_id = crypto.randomUUID();
-  const origin = "https://queue.invalid";
-  const key = randomKey();
-  const expires = String(Date.now() + 60_000);
-  const bindings = {
-    ...f.env,
-    CROSSCHECK_SITES_PROBE_ID: test_question_id,
-    CROSSCHECK_SITES_PROBE_EXPIRES_AT: expires,
-    CROSSCHECK_SITES_PROBE_KEY: key,
-  };
-  const headers = { "oai-authenticated-user-id": "synthetic-header-id" };
-  const call = (id, options = {}) => f.call("get_crosscheck_result", { test_question_id: id }, {
-    handler: gatewayWithoutIdentity, bindings, headers, ...options,
-  });
-  const open = (receipt, id = test_question_id, site = origin) => openSitesProbeReceipt(key, site, id, expires, receipt);
-
-  const result = await call(test_question_id);
-  const receipt = result.structuredContent.identity_probe_receipt;
-  assert.equal(result.structuredContent.status, "identity_probe");
-  assert.equal(result.isError, undefined);
-  assert.equal(receipt.includes(headers["oai-authenticated-user-id"]), false);
-  const fingerprint = await open(receipt);
-  assert.match(fingerprint, /^[0-9a-f]{64}$/);
-  assert.ok(!receipt.includes(fingerprint));
-  await assert.rejects(open(receipt, crypto.randomUUID()));
-  await assert.rejects(open(receipt, test_question_id, "https://other.invalid"));
-
-  const noIdentity = await call(test_question_id, { headers: {} });
-  assert.equal(await open(noIdentity.structuredContent.identity_probe_receipt), null);
-  for (const blocked of [
-    await call(crypto.randomUUID()),
-    await call(test_question_id, {
-      bindings: { ...bindings, CROSSCHECK_SITES_PROBE_EXPIRES_AT: String(Date.now() - 1) },
-    }),
-    await call(test_question_id, {
-      bindings: { ...bindings, CROSSCHECK_SITES_PROBE_KEY: f.env.CROSSCHECK_RESULT_ENCRYPTION_KEY },
-    }),
-    await call(test_question_id, {
-      bindings: { ...bindings, CROSSCHECK_VERIFIED_SITES_ORIGIN: origin },
-    }),
-  ]) {
-    assert.deepEqual(blocked.structuredContent, { status: "chat_user_required" });
-  }
-  assert.equal(f.calls.length, 0);
 });
 
 test("the activated Sites adapter shares the verified owner with registration and Worker claims", TIME_LIMIT, async (t) => {

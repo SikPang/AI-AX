@@ -1,4 +1,4 @@
-import { MAX_DRAFT_BYTES, PROVIDERS, REASONING_EFFORTS, modelForProvider } from "./contracts.mjs";
+import { MAX_DRAFT_BYTES, PROVIDERS, REASONING_EFFORTS, SUPPORTED_MODELS } from "./contracts.mjs";
 import { emptyResponse, isObject, jsonResponse, readJson } from "./http.mjs";
 import { MAX_QUESTION_BYTES, MAX_REGISTRATION_RECEIPT_BYTES } from "./question-cipher.mjs";
 
@@ -18,7 +18,7 @@ const crosscheckProperties = {
   context: { type: "string", const: "" },
   initial_answer: { type: "string", minLength: 1, maxLength: MAX_DRAFT_BYTES },
   provider: { type: "string", enum: PROVIDERS },
-  model: { type: "string", enum: PROVIDERS.map(modelForProvider) },
+  model: { type: "string", enum: SUPPORTED_MODELS },
   reasoning_effort: { type: "string", enum: REASONING_EFFORTS },
   web_search: { type: "boolean" },
 };
@@ -55,7 +55,7 @@ function error(id, code, message, status, data) {
 function toolResult(payload, modern) {
   return {
     ...(modern ? { resultType: "complete" } : {}),
-    ...(["b_complete", "identity_probe"].includes(payload.status) ? {} : { isError: true }),
+    ...(payload.status === "b_complete" ? {} : { isError: true }),
     structuredContent: payload,
     content: [{ type: "text", text: JSON.stringify(payload) }],
   };
