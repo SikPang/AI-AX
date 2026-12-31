@@ -3,7 +3,7 @@
 - 상태: Week 1 종료 (Day 1–5)
 - 다음 단계: Week 2 Day 6 — ClaudeProvider
 - 기록 기준: 정식 구현 커밋 [2ff0cd7](https://github.com/SikPang/AX-CrossCheck/commit/2ff0cd7ba184515efd1353632028918d343aaf84)
-- 관련 기준 문서: [REQUIREMENTS.md](../REQUIREMENTS.md), [ARCHITECTURE.md](../ARCHITECTURE.md), [AGENTS.md](../../AGENTS.md)
+- 관련 기준 문서: [REQUIREMENTS.md](../REQUIREMENTS.md), [ARCHITECTURE.md](../ARCHITECTURE.md), 당시 작업 지침 `AGENTS.md`
 
 이 문서는 다음 학습 채팅을 위한 인수인계다. 제품의 기본 목적이나 기술을 처음부터 다시 설명하지 않고 실제 변경된 설계, 진행 상태, 학습 내용, 판단 근거 및 미완료 항목을 이어받는다. 설계 기준을 변경하는 문서가 아니며 이후 주차는 같은 폴더에 별도 파일로 기록한다.
 
@@ -38,7 +38,7 @@
 - [PoC 4.5: fc6296e](https://github.com/SikPang/AX-CrossCheck/commit/fc6296e)
 - [PoC 4.6: ec71caa](https://github.com/SikPang/AX-CrossCheck/commit/ec71caa)
 - [PoC 최종 종료: 991489a](https://github.com/SikPang/AX-CrossCheck/commit/991489a)
-- [최종 보고서](../../poc/POC_FINAL_REPORT.md)
+- [최종 보고서](https://github.com/SikPang/AI-AX/blob/37c5a5de8ac44a347efaaba67f040b82f589a2ca/cross-check/poc/POC_FINAL_REPORT.md)
 - [추가 복구 실험 및 품질 평가 계획](../evaluation/additional/README.md)
 
 ## 3. 확정된 설계 및 최초 계획과의 차이

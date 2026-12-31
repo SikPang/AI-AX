@@ -40,7 +40,7 @@ HTTP `Origin`이 있으면 `createGateway({ allowedMcpOrigins })`에 명시된 O
 | 소유권 | PoC Site 전용 등록 토큰으로 접근 | Gateway의 등록 토큰이 `CROSSCHECK_REGISTRATION_OWNER_ID`에 매핑되고, MCP 호출의 검증된 Site별 사용자 ID와 일치해야 해요. |
 | 원문과 Chat 입력 | 파일 또는 `/done` 방식의 입력, PoC 전용 메시지 | 정확한 원문, 등록 ID, 등록 영수증, 설정, 빈 `context`를 출력해요. Chat은 B 결과를 확인하기 전에 `initial_answer`를 작성해요. |
 
-등록과 Worker는 동일한 HTTPS Origin 검증, 프록시·리다이렉션 차단, 응답 크기 및 JSON 검증을 사용해요. 등록 POST는 자동 재시도하지 않아요. 성공 응답이 유실된 경우 B Job이 이미 접수됐을 수 있어요. 구버전 CLI의 등록 요청은 B를 시작하기 전에 HTTP 409로 거부돼요. 기존에 저장된 결과는 `get_crosscheck_result`로 복구할 수 있어요. CLI의 실행 방법은 [프로젝트 README](../README.md#질문-등록)에 있어요.
+등록과 Worker는 동일한 HTTPS Origin 검증, 프록시·리다이렉션 차단, 응답 크기 및 JSON 검증을 사용해요. 등록 POST는 자동 재시도하지 않아요. 성공 응답이 유실된 경우 B Job이 이미 접수됐을 수 있어요. 구버전 CLI의 등록 요청은 B를 시작하기 전에 HTTP 409로 거부돼요. 기존에 저장된 결과는 `get_crosscheck_result`로 복구할 수 있어요. [CLI 실행 방법](../docs/USAGE.md#질문-등록)
 
 ## Sites 빌드와 운영 연결
 
@@ -53,7 +53,7 @@ node --test gateway/tests/build-sites.test.mjs
 
 `gateway/dist/server/index.js`는 Worker ESM 진입점이에요. `gateway/dist/.openai/hosting.json`은 MCP와 `DB` 바인딩을 선언해요. `gateway/dist/.openai/drizzle/`에는 정식 SQL 두 건과 적용 순서를 담은 저널이 포함돼요. `0001_initial`은 테이블·인덱스·Trigger를 만들고, `0002_terminal_deadlines`는 종료 기한을 검사하는 Trigger를 추가해요. 각 Trigger 본문은 하나의 SQLite 문으로 패키징해요. [Drizzle SQL 구분자 문서](https://orm.drizzle.team/docs/drizzle-config-file#breakpoints)
 
-공용 Git 소스의 매니페스트에는 Site ID를 포함하지 않아요. 비공개 배포에는 `gateway/`를 별도 Site 소스 루트로 사용하고 그 Site의 `project_id`를 Site 전용 `.openai/hosting.json`에 설정한 뒤 빌드해요. 정식 Site의 D1 바인딩과 마이그레이션 대상이 맞는지 확인한 뒤 Sites 게시 경로로 적용해요. 기존 PoC Site와 그 마이그레이션 이력은 보존해요. 정식 Site에는 별도 비밀 바인딩과 D1을 준비해요.
+공용 Git 소스의 매니페스트에는 Site ID를 포함하지 않아요. 비공개 배포에는 `gateway/`를 별도 Site 소스 루트로 사용하고 그 Site의 `project_id`를 Site 전용 `.openai/hosting.json`에 설정한 뒤 빌드해요. 정식 Site의 D1 바인딩과 마이그레이션 대상이 맞는지 확인한 뒤 Sites 게시 경로로 적용해요. 정식 Site에는 별도의 비밀 바인딩과 D1을 준비해요. PoC 마이그레이션 이력은 [Git 이력](https://github.com/SikPang/AI-AX/blob/37c5a5de8ac44a347efaaba67f040b82f589a2ca/cross-check/poc/sites-mcp/drizzle/0001_crosscheck_jobs.sql)에 남아 있어요.
 
 운영 연결에서 확인할 항목이에요.
 

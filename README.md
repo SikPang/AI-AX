@@ -10,8 +10,9 @@ AI를 실제 업무와 작업 흐름에 적용하는 AX 토이 프로젝트를 �
 
 - `app/` — FastAPI 진입점, 검증 입력·결과 모델, 모델 호출과 타임아웃을 관리하는 오케스트레이터, GPT·Claude 연동 코드.
 - `tests/` — 입력·결과 검증, 모델 응답 처리, 오류·타임아웃 등 자동화 테스트.
-- `docs/`와 `poc/` — 요구사항, 아키텍처, 평가 계획 및 Sites MCP·Cloudflare D1·Mac Worker 연동 실험 기록.
-- [설치·실행 및 개발 현황](cross-check/README.md)
+- `gateway/` — 비공개 Sites MCP Gateway와 D1 스키마.
+- `docs/` — 사용 방법, 아키텍처, 개발 및 검증 기록.
+- [CrossCheck 프로젝트 소개](cross-check/README.md)
 
 <br/>
 

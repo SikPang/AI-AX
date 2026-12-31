@@ -1,5 +1,7 @@
 # 일반 Chat 비교 평가 실행 · v1
 
+이 문서는 당시 PoC 환경에서 사전 등록한 평가 절차를 보존해요. 아래 PoC 명령은 당시 기록이며, 현재 서비스의 실행 절차는 [CrossCheck 설치 및 실행](../../USAGE.md)에서 확인할 수 있어요.
+
 ## 평가 설계
 
 [질문 12개](questions.md)와 [채점 기준](answer-key.md)을 실행 전에 고정했어요. [비교 평가표](comparison.csv)의 모든 행을 번호 순서대로 진행해요. 각 문항에서 새 일반 Chat 두 개를 사용해요.
@@ -35,7 +37,7 @@
 
 ### C · 다른 새 일반 Chat에서 한 번 CrossCheck
 
-기존 비공개 Sites MCP와 Mac Worker를 사용해요. [기존 로그인·등록 절차](../../../poc/SITES.md)는 그대로 적용해요. 운영 Code·DB 스키마·Site 설정을 변경할 필요가 없어요. 실행 직전에 맞는 Provider의 기존 구독 로그인을 확인하고 터미널에서 Worker 하나만 시작해요.
+기존 비공개 Sites MCP와 Mac Worker를 사용해요. [기존 로그인·등록 절차](https://github.com/SikPang/AI-AX/blob/37c5a5de8ac44a347efaaba67f040b82f589a2ca/cross-check/poc/SITES.md)는 그대로 적용해요. 운영 Code·DB 스키마·Site 설정을 변경할 필요가 없어요. 실행 직전에 맞는 Provider의 기존 구독 로그인을 확인하고 터미널에서 Worker 하나만 시작해요.
 
 ```sh
 python3 poc/sites-mcp/local_worker.py --enable-gpt --plan-credits-disabled --once --idle-timeout 900

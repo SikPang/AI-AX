@@ -1,6 +1,6 @@
 # CrossCheck 제품 가치와 응답 유실 검증
 
-기술적 실현 가능성은 [기존 PoC 종료 판정](../../../poc/POC_FINAL_REPORT.md)을 적용해요. 이번 검증에서는 일반 Chat에서의 품질 비교를 사전 등록했고, 결과 저장 이후의 유실 복구를 격리 환경에서 검증했어요.
+기술적 실현 가능성은 [기존 PoC 종료 판정](https://github.com/SikPang/AI-AX/blob/37c5a5de8ac44a347efaaba67f040b82f589a2ca/cross-check/poc/POC_FINAL_REPORT.md)을 적용해요. 이번 검증에서는 일반 Chat에서의 품질 비교를 사전 등록했고, 결과 저장 이후의 유실 복구를 격리 환경에서 검증했어요.
 
 ## 제품 가치
 
@@ -18,7 +18,7 @@
 
 ## 응답 유실 실측
 
-격리 테스트 6건에서 후보가 **저장된 결과**를 새 Worker 프로세스와 DB 재연결 이후에도 같은 Job·실행 ID로 반환했어요. 만료 시 조회와 암호문을 정리했고, 다른 사용자와 신원이 없는 요청은 결과를 받지 못했어요. Worker가 추론 뒤 결과 제출 전에 종료되자 재실행 없이 해당 Job이 종료됐고 복구할 본문은 없었어요. [실험 조건과 결과](../../../poc/experiments/response-recovery/README.md)
+격리 테스트 6건에서 후보가 **저장된 결과**를 새 Worker 프로세스와 DB 재연결 이후에도 같은 Job·실행 ID로 반환했어요. 만료 시 조회와 암호문을 정리했고, 다른 사용자와 신원이 없는 요청은 결과를 받지 못했어요. Worker가 추론 뒤 결과 제출 전에 종료되자 재실행 없이 해당 Job이 종료됐고 복구할 본문은 없었어요. [실험 조건과 결과](https://github.com/SikPang/AI-AX/blob/37c5a5de8ac44a347efaaba67f040b82f589a2ca/cross-check/poc/experiments/response-recovery/README.md)
 
 ## 정식 아키텍처에 반영할 사항
 

@@ -181,15 +181,15 @@ Week 1은 1–5의 핵심 수직 통합을 목표로 하고 Week 2에는 남은 
 
 ## 10. 다음 설계 작업 및 Codex 공유 지침
 
-다음 단계는 디렉터리 구조, 파일별 구현 경계, 최초 개발 작업 및 `AGENTS.md` 확정이다. 기존 루트의 `README.md`, `pyproject.toml`, `app/main.py`에는 이전 프로젝트명 OpsPilot이 남아 있다. 개발 환경 정리 단계에서 CrossCheck로 일관되게 변경하고 기존 `/health` 테스트를 유지한다. 기존 `poc/` 및 `docs/evaluation/` 기록은 보존한다. 현재 운영 Sites를 신규 설계로 자동 배포하지 않는다.
+다음 단계는 디렉터리 구조, 파일별 구현 경계, 최초 개발 작업 및 `AGENTS.md` 확정이다. 기존 루트의 `README.md`, `pyproject.toml`, `app/main.py`에는 이전 프로젝트명 OpsPilot이 남아 있다. 개발 환경 정리 단계에서 CrossCheck로 일관되게 변경하고 기존 `/health` 테스트를 유지한다. PoC 원본은 Git 이력에 보존하고, 평가 기록은 `docs/evaluation/`에서 관리한다. 현재 운영 Sites를 신규 설계로 자동 배포하지 않는다.
 
 Codex는 본 문서와 REQUIREMENTS.md를 기준으로 요청받은 검토·테스트·문서 보조만 수행한다. 핵심 모듈 일괄 구현, 인증 우회, 추가 유료 호출, 운영 배포, 무단 의존성 추가는 금지한다. 정책안의 값이나 외부 계약을 바꾸려면 이유와 영향을 먼저 공유한다.
 
 ### 설계 근거
 
-- [PoC 종료 보고서](../poc/POC_FINAL_REPORT.md)
-- [기존 Sites 실행·제약](../poc/SITES.md)
-- [응답 유실 복구 실험](../poc/experiments/response-recovery/README.md)
+- [PoC 종료 보고서](https://github.com/SikPang/AI-AX/blob/37c5a5de8ac44a347efaaba67f040b82f589a2ca/cross-check/poc/POC_FINAL_REPORT.md)
+- [기존 Sites 실행·제약](https://github.com/SikPang/AI-AX/blob/37c5a5de8ac44a347efaaba67f040b82f589a2ca/cross-check/poc/SITES.md)
+- [응답 유실 복구 실험](https://github.com/SikPang/AI-AX/blob/37c5a5de8ac44a347efaaba67f040b82f589a2ca/cross-check/poc/experiments/response-recovery/README.md)
 - [추가 검증 종합 보고서](evaluation/additional/README.md)
 
 현재 저장소에 구현된 사실과 위 정식 설계 제안을 구분한다. 실험 결과는 구현 방향의 근거이며 정식 코드의 운영 안정성 또는 정확도 향상에 대한 보증이 아니다.
