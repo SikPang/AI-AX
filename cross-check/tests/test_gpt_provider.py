@@ -249,30 +249,61 @@ async def test_empty_usage_and_reasoning_metadata_stay_unreported() -> None:
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "reason"),
     [
-        pytest.param(b"", id="clean-eof"),
-        pytest.param(b"data: [DONE]\n\n", id="done-without-completed"),
+        pytest.param(b"", "eof_before_completion", id="clean-eof"),
         pytest.param(
-            frame(completed()).removesuffix(b"\n"), id="truncated-completed-frame"
-        ),
-        pytest.param(b"data: {broken}\n\n", id="malformed-json"),
-        pytest.param(b"data: []\n\n", id="nonobject-json"),
-        pytest.param(b'data: {"type":"\xff"}\n\n', id="invalid-utf8"),
-        pytest.param(
-            frame({"type": "response.completed", "response": []}), id="wrong-envelope"
+            b"data: [DONE]\n\n", "done_before_completion", id="done-without-completed"
         ),
         pytest.param(
-            frame(completed(status="in_progress")), id="wrong-response-status"
+            frame(completed()).removesuffix(b"\n"),
+            "unterminated_sse_frame",
+            id="truncated-completed-frame",
         ),
-        pytest.param(frame(completed(output="invalid")), id="wrong-output-type"),
+        pytest.param(b"data: {broken}\n\n", "invalid_sse_json", id="malformed-json"),
+        pytest.param(b"data: []\n\n", "invalid_sse_event", id="nonobject-json"),
+        pytest.param(
+            b'data: {"type":"\xff"}\n\n', "invalid_sse_utf8", id="invalid-utf8"
+        ),
+        pytest.param(
+            frame({"type": "response.completed", "response": []}),
+            "invalid_completion_envelope",
+            id="wrong-envelope",
+        ),
+        pytest.param(
+            frame(completed(status="in_progress")),
+            "invalid_completion_status",
+            id="wrong-response-status",
+        ),
+        pytest.param(
+            frame({"type": "response.completed", "response": {"output": []}}),
+            "missing_completion_status",
+            id="missing-response-status",
+        ),
+        pytest.param(
+            frame(completed(output="invalid")),
+            "invalid_completion_output",
+            id="wrong-output-type",
+        ),
         pytest.param(
             frame(completed(output=[{"type": "message", "content": [None]}])),
+            "invalid_message_content",
             id="malformed-message",
         ),
-        pytest.param(frame(completed(reasoning=[])), id="malformed-reasoning"),
         pytest.param(
-            frame(completed(usage={"output_tokens": True})), id="malformed-token-count"
+            frame(completed(reasoning=[])),
+            "invalid_reasoning_metadata",
+            id="malformed-reasoning",
+        ),
+        pytest.param(
+            frame(completed(usage=[])),
+            "invalid_usage_metadata",
+            id="malformed-usage",
+        ),
+        pytest.param(
+            frame(completed(usage={"output_tokens": True})),
+            "invalid_token_usage",
+            id="malformed-token-count",
         ),
         pytest.param(
             frame(
@@ -282,6 +313,7 @@ async def test_empty_usage_and_reasoning_metadata_stay_unreported() -> None:
                     "delta": "Text",
                 }
             ),
+            "invalid_text_delta",
             id="invalid-delta-index",
         ),
         pytest.param(
@@ -290,12 +322,15 @@ async def test_empty_usage_and_reasoning_metadata_stay_unreported() -> None:
                     output=[{"type": "message", "content": [{"type": "refusal"}]}]
                 )
             ),
+            "response_refused",
             id="refusal-is-not-an-answer",
         ),
     ],
 )
 async def test_incomplete_or_malformed_sse_does_not_promote_partial_text(
     body: bytes,
+    reason: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     partial = frame(
         {"type": "response.output_text.delta", "delta": "Partial synthetic answer"}
@@ -308,11 +343,16 @@ async def test_incomplete_or_malformed_sse_does_not_promote_partial_text(
         job,
     )
     assert_failure(result, job, ProviderErrorCode.INCOMPLETE_RESPONSE)
+    assert f"job_id={job.job_id}" in caplog.text
+    assert f"reason={reason} http_status=200 media_type=event_stream" in caplog.text
+    assert "text_deltas=1" in caplog.text
+    assert "Partial synthetic answer" not in caplog.text
 
 
 @pytest.mark.parametrize("error_type", [httpx.ReadError, httpx.RemoteProtocolError])
 async def test_midstream_transport_disconnect_preserves_failure_and_closes_stream(
     error_type: type[httpx.RequestError],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def chunks() -> AsyncIterator[bytes]:
         yield frame({"type": "response.output_text.delta", "delta": "Unfinished"})
@@ -329,12 +369,130 @@ async def test_midstream_transport_disconnect_preserves_failure_and_closes_strea
 
     assert_failure(result, job, ProviderErrorCode.INCOMPLETE_RESPONSE)
     assert stream.closed
+    assert "reason=stream_disconnected" in caplog.text
+    assert "Synthetic disconnect" not in caplog.text
 
 
 async def test_successful_json_http_body_is_not_an_sse_response() -> None:
     job = make_job()
     result = await execute(lambda _: httpx.Response(200, json=completed()), job)
     assert_failure(result, job, ProviderErrorCode.INCOMPLETE_RESPONSE)
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"Content-Type": "text/plain; charset=utf-8"},
+        {"Content-Type": "application/octet-stream"},
+    ],
+)
+async def test_poc_style_sse_with_generic_content_type_preserves_completion(
+    headers: dict[str, str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    job = make_job(effort=ReasoningEffort.LOW)
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        assert json.loads(request.content)["store"] is False
+        return httpx.Response(
+            200,
+            headers=headers,
+            content=frame({"type": "response.output_text.delta", "delta": "합성 답변"})
+            + frame(
+                completed(
+                    model=job.options.model, reasoning={"effort": "low"}, output=[]
+                )
+            ),
+        )
+
+    result = await execute(handler, job)
+
+    assert calls == 1
+    assert result.outcome == "b_complete"
+    assert result.answer == "합성 답변"
+    assert result.reported_model == job.options.model
+    assert result.reported_effort == "low"
+    assert "reason=completed_with_generic_media_type" in caplog.text
+    assert "events=2 text_deltas=1 completion_seen=True" in caplog.text
+    assert "합성 답변" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (json.dumps(completed()).encode(), "eof_before_completion"),
+        (b"data: [DONE]\n\n", "done_before_completion"),
+        (frame(completed(status=None)), "invalid_completion_status"),
+        (frame(completed(status="failed")), "invalid_completion_status"),
+        (frame(completed(output=[])), "no_answer_text"),
+    ],
+)
+async def test_generic_media_type_requires_a_valid_sse_completion_with_text(
+    body: bytes, reason: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    job = make_job()
+    result = await execute(
+        lambda _: httpx.Response(
+            200, content=body, headers={"Content-Type": "text/plain"}
+        ),
+        job,
+    )
+
+    assert_failure(result, job, ProviderErrorCode.INCOMPLETE_RESPONSE)
+    assert f"reason={reason} http_status=200 media_type=plain_text" in caplog.text
+
+
+async def test_diagnostics_do_not_echo_untrusted_headers_events_or_validation_errors(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    job = make_job(question="private-test-question")
+    responses = [
+        httpx.Response(
+            200,
+            headers={
+                "Content-Type": "private-test-media",
+                "X-Request-Id": "private-test-header",
+            },
+            content=frame(completed()),
+        ),
+        sse(
+            {"type": "private-test-event", "answer": "private-test-answer"},
+            completed(model=["private-test-model"]),
+        ),
+        sse(
+            {
+                "type": "response.incomplete",
+                "response": {
+                    "error": {"message": "private-test-error"},
+                    "incomplete_details": {"reason": "private-test-reason"},
+                },
+            }
+        ),
+        sse(
+            {
+                "type": "response.incomplete",
+                "response": {"incomplete_details": {"reason": "max_output_tokens"}},
+            }
+        ),
+    ]
+    for response in responses:
+        result = await execute(lambda _, response=response: response, job)
+        assert_failure(result, job, ProviderErrorCode.INCOMPLETE_RESPONSE)
+
+    assert (
+        "reason=unexpected_media_type http_status=200 media_type=unsupported"
+        in caplog.text
+    )
+    assert "reason=invalid_result_fields" in caplog.text
+    assert "reason=response.incomplete " in caplog.text
+    assert "reason=response.incomplete.max_output_tokens " in caplog.text
+    assert "private-test-" not in caplog.text
+    assert "synthetic-token" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
 
 
 @pytest.mark.parametrize(

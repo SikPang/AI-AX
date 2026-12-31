@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
@@ -6,6 +7,7 @@ from dataclasses import dataclass, field
 from time import perf_counter
 
 import httpx
+from pydantic import ValidationError
 
 from app.auth.errors import AuthError, AuthErrorCode
 from app.domain.enums import ProviderErrorCode
@@ -19,6 +21,8 @@ from app.domain.models import (
     is_identifiable_web_url,
 )
 
+logger = logging.getLogger(__name__)
+
 _WEB_ACTIONS = {
     "search": "web_search",
     "open_page": "web_fetch",
@@ -27,6 +31,12 @@ _WEB_ACTIONS = {
 _WEB_EVENT_PREFIX = "response.web_search_call."
 _LINE_END = re.compile(rb"\r\n?|\n")
 _ERROR_BODY_LIMIT = 64 * 1024
+_SSE_MEDIA_TYPES = {
+    "text/event-stream": "event_stream",
+    "text/plain": "plain_text",
+    "application/octet-stream": "binary",
+    "": "missing",
+}
 
 _HTTP_ERRORS = {
     401: ProviderErrorCode.AUTHENTICATION_FAILED,
@@ -65,9 +75,39 @@ _PROVIDER_ERRORS = {
 
 
 class _ResponseFailure(Exception):
-    def __init__(self, code: ProviderErrorCode) -> None:
-        super().__init__(code.value)
+    def __init__(
+        self,
+        reason: str,
+        code: ProviderErrorCode = ProviderErrorCode.INCOMPLETE_RESPONSE,
+    ) -> None:
+        super().__init__(reason)
+        self.reason = reason
         self.code = code
+
+
+@dataclass
+class _StreamDiagnostics:
+    http_status: int | None = None
+    media_type: str = "unread"
+    events: int = 0
+    text_deltas: int = 0
+    completion_seen: bool = False
+    done_marker: bool = False
+
+    def log(self, job: VerifiedJobInput, outcome: str, reason: str) -> None:
+        # Keep wire values and exception messages out of the diagnostic record.
+        logger.warning(
+            "GPT response job_id=%s outcome=%s reason=%s http_status=%s "
+            "media_type=%s events=%d text_deltas=%d completion_seen=%s",
+            job.job_id,
+            outcome,
+            reason,
+            self.http_status,
+            self.media_type,
+            self.events,
+            self.text_deltas,
+            self.completion_seen,
+        )
 
 
 @dataclass
@@ -109,7 +149,7 @@ class _StreamOutput:
             or content_index < 0
             or not isinstance(delta, str)
         ):
-            raise ValueError("Invalid text delta")
+            raise _ResponseFailure("invalid_text_delta")
         self.deltas.setdefault((output_index, content_index), []).append(delta)
 
 
@@ -124,6 +164,7 @@ class GPTProvider:
     # HTTP·SSE 실패는 공통 오류로 변환. 호출자 취소는 스트림 정리 후 전파.
     async def execute(self, job: VerifiedJobInput) -> ProviderResult:
         started = perf_counter()
+        diagnostics = _StreamDiagnostics()
         try:
             token = await self._get_access_token()
             if (
@@ -133,32 +174,51 @@ class GPTProvider:
                 or not token.isprintable()
                 or any(char.isspace() for char in token)
             ):
-                return self._failure(
-                    job, ProviderErrorCode.AUTHENTICATION_FAILED, started
+                raise _ResponseFailure(
+                    "invalid_access_token", ProviderErrorCode.AUTHENTICATION_FAILED
                 )
 
-            async with aclosing(stream_events(self._client, job, token)) as events:
-                response, observed = await collect_completed_response(events)
-            return build_result(job, response, observed, perf_counter() - started)
+            async with aclosing(
+                stream_events(self._client, job, token, diagnostics)
+            ) as events:
+                response, observed = await collect_completed_response(
+                    events, diagnostics
+                )
+            result = build_result(job, response, observed, perf_counter() - started)
         except AuthError as error:
             code = (
                 ProviderErrorCode.TIMEOUT
                 if error.code is AuthErrorCode.AUTH_TIMEOUT
                 else ProviderErrorCode.AUTHENTICATION_FAILED
             )
-            return self._failure(job, code, started)
+            reason = "access_token_unavailable"
         except _ResponseFailure as error:
-            return self._failure(job, error.code, started)
+            code, reason = error.code, error.reason
         except httpx.HTTPStatusError as error:
-            return self._failure(
-                job, map_http_error(error.response.status_code), started
-            )
+            diagnostics.http_status = error.response.status_code
+            code, reason = map_http_error(error.response.status_code), "http_error"
         except httpx.TimeoutException:
-            return self._failure(job, ProviderErrorCode.TIMEOUT, started)
+            code = ProviderErrorCode.TIMEOUT
+            reason = "stream_timeout" if diagnostics.http_status else "request_timeout"
         except httpx.RequestError:
-            return self._failure(job, ProviderErrorCode.MODEL_CALL_FAILED, started)
+            code = ProviderErrorCode.MODEL_CALL_FAILED
+            reason = (
+                "stream_io_error" if diagnostics.http_status else "request_io_error"
+            )
         except (ValueError, TypeError):
-            return self._failure(job, ProviderErrorCode.INCOMPLETE_RESPONSE, started)
+            code, reason = (
+                ProviderErrorCode.INCOMPLETE_RESPONSE,
+                "invalid_response_data",
+            )
+        else:
+            if diagnostics.media_type != "event_stream":
+                diagnostics.log(
+                    job, result.outcome, "completed_with_generic_media_type"
+                )
+            return result
+
+        diagnostics.log(job, code, reason)
+        return self._failure(job, code, started)
 
     @staticmethod
     def _failure(
@@ -225,6 +285,7 @@ async def _sse_lines(chunks: AsyncIterable[bytes]) -> AsyncIterator[str]:
 # [DONE]은 읽기 종료 신호. 응답 완료 판정은 collect_completed_response 담당.
 async def iter_sse_events(
     lines: AsyncIterable[str],
+    diagnostics: _StreamDiagnostics,
 ) -> AsyncIterator[dict[str, object]]:
     data: list[str] = []
     async for line in lines:
@@ -237,20 +298,27 @@ async def iter_sse_events(
         payload = "\n".join(data)
         data.clear()
         if payload == "[DONE]":
+            diagnostics.done_marker = True
             return
-        event = json.loads(payload)
+        try:
+            event = json.loads(payload)
+        except json.JSONDecodeError:
+            raise _ResponseFailure("invalid_sse_json") from None
         if not isinstance(event, dict):
-            raise TypeError("Invalid SSE event")
+            raise _ResponseFailure("invalid_sse_event")
         yield event
 
     if data:
-        raise ValueError("Incomplete SSE event")
+        raise _ResponseFailure("unterminated_sse_frame")
 
 
 # OpenAI에 질문을 보내고 생성 중인 응답을 받음
 # 요청별 인증을 사용하고, 읽는 도중 연결이 끊기면 미완료로 분류.
 async def stream_events(
-    client: httpx.AsyncClient, job: VerifiedJobInput, access_token: str
+    client: httpx.AsyncClient,
+    job: VerifiedJobInput,
+    access_token: str,
+    diagnostics: _StreamDiagnostics,
 ) -> AsyncIterator[dict[str, object]]:
     request = httpx.Request(
         "POST",
@@ -266,46 +334,64 @@ async def stream_events(
         request, auth=None, follow_redirects=False, stream=True
     )
     async with aclosing(response):
-        if not response.is_success:
-            raise _ResponseFailure(await _read_http_error(response))
-
+        diagnostics.http_status = response.status_code
         content_type = response.headers.get("content-type", "").partition(";")[0]
-        if content_type.strip().lower() != "text/event-stream":
-            raise ValueError("Expected SSE response")
+        diagnostics.media_type = _SSE_MEDIA_TYPES.get(
+            content_type.strip().lower(), "unsupported"
+        )
+        if not response.is_success:
+            raise _ResponseFailure("http_error", await _read_http_error(response))
+
+        # As in the PoC, the framed SSE body can establish the protocol when
+        # the response carries a generic media type. Completion is still verified.
+        if diagnostics.media_type == "unsupported":
+            raise _ResponseFailure("unexpected_media_type")
 
         try:
-            async for event in iter_sse_events(_sse_lines(response.aiter_bytes())):
+            async for event in iter_sse_events(
+                _sse_lines(response.aiter_bytes()), diagnostics
+            ):
                 yield event
+        except UnicodeDecodeError:
+            raise _ResponseFailure("invalid_sse_utf8") from None
         except (httpx.ReadError, httpx.RemoteProtocolError):
-            raise _ResponseFailure(ProviderErrorCode.INCOMPLETE_RESPONSE) from None
+            raise _ResponseFailure("stream_disconnected") from None
 
 
 # SSE 이벤트를 순차적으로 확인하다가 전체 응답 생성이 완료되면 최종 응답 데이터를 반환
 # OpenAI 공식 문서에서도 response.completed를 수신하기 전까지 스트리밍 텍스트를 확정된 결과로 취급하지 않도록 안내
 async def collect_completed_response(
     events: AsyncIterable[dict[str, object]],
+    diagnostics: _StreamDiagnostics,
 ) -> tuple[dict[str, object], _StreamOutput]:
     observed = _StreamOutput()
     async for event in events:
+        diagnostics.events += 1
         kind = event.get("type")
         if not isinstance(kind, str) or not kind:
-            raise ValueError("Missing SSE event type")
+            raise _ResponseFailure("missing_sse_event_type")
 
         if kind == "response.completed":
+            diagnostics.completion_seen = True
             response = event.get("response")
-            if isinstance(response, dict) and response.get("status") == "completed":
-                return response, observed
-            raise ValueError("Invalid completed response")
+            if not isinstance(response, dict):
+                raise _ResponseFailure("invalid_completion_envelope")
+            if "status" not in response:
+                raise _ResponseFailure("missing_completion_status")
+            if response["status"] != "completed":
+                raise _ResponseFailure("invalid_completion_status")
+            return response, observed
 
         if kind in {"response.failed", "response.incomplete", "error"}:
-            raise _ResponseFailure(_map_sse_error(event, kind))
+            raise _sse_failure(event, kind)
 
         if kind == "response.output_text.delta":
             observed.record_delta(event)
+            diagnostics.text_deltas += 1
         elif kind in {"response.output_item.added", "response.output_item.done"}:
             item = event.get("item")
             if not isinstance(item, dict):
-                raise TypeError("Invalid output item")
+                raise _ResponseFailure("invalid_sse_output_item")
             if (
                 kind == "response.output_item.done"
                 or item.get("type") == "web_search_call"
@@ -318,7 +404,9 @@ async def collect_completed_response(
                     kind.removeprefix(_WEB_EVENT_PREFIX)
                 )
 
-    raise ValueError("Stream ended without completion")
+    raise _ResponseFailure(
+        "done_before_completion" if diagnostics.done_marker else "eof_before_completion"
+    )
 
 
 def _message_content(item: dict[str, object]) -> list[dict[str, object]]:
@@ -328,7 +416,7 @@ def _message_content(item: dict[str, object]) -> list[dict[str, object]]:
     if not isinstance(content, list) or any(
         not isinstance(part, dict) for part in content
     ):
-        raise TypeError("Invalid message content")
+        raise _ResponseFailure("invalid_message_content")
     return content
 
 
@@ -344,14 +432,14 @@ def extract_answer(output: list[dict[str, object]], observed: _StreamOutput) -> 
             elif part.get("type") == "output_text":
                 text = part.get("text")
                 if not isinstance(text, str):
-                    raise TypeError("Invalid output text")
+                    raise _ResponseFailure("invalid_output_text")
                 parts.append(text)
 
     if not parts and not refusal:
         parts = ["".join(observed.deltas[index]) for index in sorted(observed.deltas)]
     answer = "\n".join(parts)
     if not answer.strip():
-        raise ValueError("Empty answer")
+        raise _ResponseFailure("response_refused" if refusal else "no_answer_text")
     return answer
 
 
@@ -367,16 +455,16 @@ def build_result(
     if not isinstance(output, list) or any(
         not isinstance(item, dict) for item in output
     ):
-        raise TypeError("Invalid response output")
+        raise _ResponseFailure("invalid_completion_output")
     for item in output:
         observed.record_item(item)
 
     reasoning = response.get("reasoning")
     usage = response.get("usage")
-    if (reasoning is not None and not isinstance(reasoning, dict)) or (
-        usage is not None and not isinstance(usage, dict)
-    ):
-        raise ValueError("Invalid response metadata")
+    if reasoning is not None and not isinstance(reasoning, dict):
+        raise _ResponseFailure("invalid_reasoning_metadata")
+    if usage is not None and not isinstance(usage, dict):
+        raise _ResponseFailure("invalid_usage_metadata")
     token_usage = None
     if isinstance(usage, dict):
         counts = {
@@ -384,23 +472,30 @@ def build_result(
             for name in ("input_tokens", "output_tokens", "total_tokens")
         }
         if any(count is not None for count in counts.values()):
-            token_usage = TokenUsage.model_validate(counts)
+            try:
+                token_usage = TokenUsage.model_validate(counts)
+            except ValidationError:
+                raise _ResponseFailure("invalid_token_usage") from None
 
-    return ProviderResult.model_validate(
-        {
-            "outcome": "b_complete",
-            "answer": extract_answer(output, observed),
-            "requested_model": job.options.model,
-            "reported_model": response.get("model"),
-            "requested_effort": job.options.reasoning_effort,
-            "reported_effort": reasoning.get("effort")
-            if isinstance(reasoning, dict)
-            else None,
-            "duration_seconds": duration_seconds,
-            "token_usage": token_usage,
-            "evidence": extract_web_evidence(observed),
-        }
-    )
+    answer = extract_answer(output, observed)
+    try:
+        return ProviderResult.model_validate(
+            {
+                "outcome": "b_complete",
+                "answer": answer,
+                "requested_model": job.options.model,
+                "reported_model": response.get("model"),
+                "requested_effort": job.options.reasoning_effort,
+                "reported_effort": reasoning.get("effort")
+                if isinstance(reasoning, dict)
+                else None,
+                "duration_seconds": duration_seconds,
+                "token_usage": token_usage,
+                "evidence": extract_web_evidence(observed),
+            }
+        )
+    except ValidationError:
+        raise _ResponseFailure("invalid_result_fields") from None
 
 
 # OpenAI가 반환한 출처 목록을 내부 WebSource 객체 목록으로 변환
@@ -537,17 +632,17 @@ def _map_provider_error(error: object) -> ProviderErrorCode | None:
 
 
 # SSE 이벤트의 응답 내부 오류, 미완료 사유, 이벤트 자체 오류를 순서대로 확인해 분류.
-def _map_sse_error(event: dict[str, object], kind: str) -> ProviderErrorCode:
+def _sse_failure(event: dict[str, object], kind: str) -> _ResponseFailure:
     response = event.get("response")
     if isinstance(response, dict):
         code = _map_provider_error(response.get("error"))
         if code is not None:
-            return code
+            return _ResponseFailure(kind, code)
         details = response.get("incomplete_details")
         reason = details.get("reason") if isinstance(details, dict) else None
         if isinstance(reason, str) and reason in _PROVIDER_ERRORS:
-            return _PROVIDER_ERRORS[reason]
-    return (
+            return _ResponseFailure(f"{kind}.{reason}", _PROVIDER_ERRORS[reason])
+    code = (
         _map_provider_error(event.get("error"))
         or _map_provider_error(event)
         or (
@@ -556,3 +651,4 @@ def _map_sse_error(event: dict[str, object], kind: str) -> ProviderErrorCode:
             else ProviderErrorCode.MODEL_CALL_FAILED
         )
     )
+    return _ResponseFailure(kind, code)
