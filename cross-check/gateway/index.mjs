@@ -21,7 +21,7 @@ const COMPLETION_PATH = "/worker/complete";
 const MCP_PATH = "/mcp";
 const POST_ROUTES = new Set([REGISTRATION_PATH, CANCEL_PATH, CLAIM_PATH, COMPLETION_PATH, STATUS_PATH, MCP_PATH]);
 
-async function handleOwner(path, request, env, services) {
+async function handleOwner(path, request, env, services, ctx) {
   const owner = await authenticateRegistration(request, env);
   if (owner === null) return jsonResponse(401, { status: "unauthorized" });
 
@@ -30,8 +30,17 @@ async function handleOwner(path, request, env, services) {
   if (path === CANCEL_PATH) return cancelOwnedJob(services.db, owner, body);
   if (!validStorageKeys(services)) return jsonResponse(503, { status: "queue_unavailable" });
   const result = await createRegistrationService(services).registerQuestion(owner, body);
-  const status = result.status === "registered" ? 201 : result.status === "queue_unavailable" ? 503 : 400;
-  return jsonResponse(status, result);
+  if (result.status !== "registered") {
+    return jsonResponse(result.status === "queue_unavailable" ? 503 : 400, result);
+  }
+
+  // The registration is committed. A failed cleanup must not turn it into a retry.
+  const cleanup = cleanupExpiredData(services.db).catch(() => {
+    console.warn("CrossCheck registration cleanup failed");
+  });
+  if (typeof ctx?.waitUntil === "function") ctx.waitUntil(cleanup);
+  else await cleanup;
+  return jsonResponse(201, result);
 }
 
 async function handleWorker(path, request, env, services) {
@@ -64,7 +73,7 @@ export function createGateway({
       await cleanupExpiredData(env.DB);
     },
 
-    async fetch(request, env = {}) {
+    async fetch(request, env = {}, ctx) {
       const { pathname } = new URL(request.url);
       if (!POST_ROUTES.has(pathname)) return emptyResponse(404);
       if (request.method !== "POST") {
@@ -79,7 +88,7 @@ export function createGateway({
         resultEncryptionKey: env.CROSSCHECK_RESULT_ENCRYPTION_KEY,
       };
       if (pathname === REGISTRATION_PATH || pathname === CANCEL_PATH) {
-        return handleOwner(pathname, request, env, services);
+        return handleOwner(pathname, request, env, services, ctx);
       }
       if (pathname !== MCP_PATH) return handleWorker(pathname, request, env, services);
       return handleMcp(request, origins, async (name, args) => {

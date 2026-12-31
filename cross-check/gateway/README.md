@@ -91,17 +91,15 @@ node --test gateway/tests/build-sites.test.mjs
 
 Worker는 Provider를 호출하기 전에 Claim을 확인하고 실행 중에는 2초 간격으로 확인해요. 각 상태 요청에는 최대 2초와 남은 Job 예산 중 작은 값을 적용해요. 첫 확인이 일시적으로 실패하면 한 번 재시도하고, 확인할 수 없으면 실행을 시작하지 않아요. 실행 중 일시적인 상태 조회 장애는 다음 확인으로 넘기고, 확정된 종료 상태나 권한 오류를 받으면 로컬 실행을 중단해요. Orchestrator와 Provider가 로컬 I/O 및 하위 프로세스 정리를 마친 뒤 다음 Job을 받을 수 있어요. 로컬 정리만으로 Provider 서버의 추론이 중단됐는지는 확인할 수 없어요.
 
-## 만료 데이터 정리와 예약 실행
+## 만료 데이터 정리
 
 `cleanupExpiredData(db)`는 기존 스키마에서 동작하는 D1 트랜잭션 배치를 실행해요. 대기 또는 실행 기한을 넘긴 Job을 `expired` 또는 `timed_out`으로 전환하고, 원래 기한을 종료 시각으로 기록해요. `0002_terminal_deadlines.sql`의 Trigger도 이 시각과 명시적 취소 기한을 검사해요. 이미 생성된 유효한 Job의 질문은 등록 TTL이 지나도 Claim 전달에 필요할 때 보존해요. 만료된 미사용 질문과 종료된 Job의 질문 암호문, 저장한 지 10분이 지난 결과 암호문을 제거해요. Job 종료 후 24시간이 지나면 기존 외래 키로 Job과 완료 영수증을 함께 삭제해요. 참조가 없는 등록 행은 등록 만료 후 24시간이 지나면 삭제해요. 조회와 완료 확인은 정리 작업이 늦어져도 동일한 기한을 적용해요.
 
-Fetch 진입점과 분리된 `scheduled` 어댑터에서 같은 함수를 호출해요. 2026-12-31에 정식 Site의 연결된 예약 작업은 0개였어요. Sites의 클라우드 예약 작업과 Worker의 `scheduled` 이벤트는 각각 실행 경로에 연결되어야 해요. 이번 확인에서 Sites가 해당 이벤트를 호출하도록 구성하는 경로는 확인되지 않았어요. 암호문 정리는 활성 D1 행을 기준으로 관측했어요. [Sites 예약 작업 안내](https://help.openai.com/en/articles/20001339-creating-and-using-chatgpt-sites) · [Cloudflare Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
+`POST /owner/test-questions`가 질문을 저장한 뒤에만 정리를 시작해요. Sites와 같은 Cloudflare Worker에서는 `ctx.waitUntil()`로 정리 완료를 기다리지 않고 등록 응답을 반환해요. 실행 컨텍스트가 없는 직접 호출에서는 정리 시도가 끝나면 응답해요. 정리가 실패해도 이미 저장된 등록의 `201` 응답은 유지하고, 민감정보를 포함하지 않는 경고만 남겨요. Worker의 Claim 폴링은 이 배치를 실행하지 않아요. 새 등록이 없으면 실제 삭제가 지연될 수 있고, MCP 조회와 완료 검증은 기존 10분·24시간 기한을 적용해요. [Cloudflare Worker 실행 컨텍스트](https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil)
 
 운영 D1의 기존 완료 실행 5건 모두 결과 만료 시각은 저장 후 10분, 메타데이터 만료 시각은 종료 후 24시간으로 기록돼 있었어요. 18:33:50(한국시간)에 5건 모두 결과 만료를 넘겼고, 5건 모두 `result_ciphertext`가 남아 있었어요. 가장 최근 실행을 만료 전후에 조회하니 `b_complete`에서 `result_expired`로 바뀌었어요. 관측 당시 24시간이 지난 실행은 없었고 최초 만료 예정은 2027-01-01 12:36:29(한국시간)이었어요. 10분 경계의 암호문 제거와 24시간 경계의 Job·완료 레코드 삭제는 로컬 SQLite 테스트에서 확인했어요.
 
-현재 정식 Site의 예약 도구는 프롬프트 기반 클라우드 자동화를 등록해요. 이 도구에는 Worker의 `scheduled` 이벤트를 직접 연결하는 옵션이 없어요. 로컬 SQLite에서 해당 핸들러를 호출해 만료된 실행과 완료 행이 함께 삭제되고, 결과 본문만 만료된 행은 암호문만 지워지며, 유효한 Job과 결과는 그대로 보존되는 것을 확인했어요. 같은 시각에 핸들러를 다시 호출해도 결과가 같았어요.
-
-추가 인프라 없이 연결할 수 있는 대안은 기존 Mac의 `launchd`가 Gateway의 정리 전용 인증 엔드포인트를 주기적으로 호출하는 방식이에요. 엔드포인트는 요청에서 삭제 대상이나 기준 시각을 받지 않고, 운영 D1의 시계로 `cleanupExpiredData`를 실행해요. Mac이 잠들거나 오프라인이면 실제 정리가 지연될 수 있고, MCP 조회 차단은 기존 기한을 적용해요. 이 대안은 아직 구현·배포하지 않았어요.
+정식 Site에서 확인한 연결된 예약 작업은 0개였어요. 기존 `scheduled` 어댑터의 로컬 검증과 별도로, 변경된 등록 경로에서 만료된 행의 삭제, 유효한 행 보존, 등록 실패와 Worker 폴링의 미호출을 확인했어요. 변경된 등록 경로의 운영 D1 실행은 아직 검증하지 않았어요.
 
 로컬 검증은 Node의 Fetch API와 SQLite, 모의 Chat 신원으로 실행해요.
 

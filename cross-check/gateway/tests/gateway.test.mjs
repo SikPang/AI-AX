@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { cleanupExpiredData } from "../cleanup.mjs";
 import { METADATA_TTL_MS } from "../contracts.mjs";
 import gatewayWithoutIdentity, { createGateway } from "../index.mjs";
+import { createRegistrationService } from "../registrations.mjs";
 import { openSitesProbeReceipt } from "../sites-identity-probe.mjs";
 import { fingerprintSitesIdentity } from "../sites-identity.mjs";
 import { CLAUDE, GPT, receiptFor, successResult } from "./completion-fixture.mjs";
@@ -51,14 +52,14 @@ function fixture(t, options) {
   });
 
   function send(path, body, {
-    headers, owner, signal, handler = gateway, bindings = env, method = "POST", origin = "https://queue.invalid",
+    headers, owner, signal, handler = gateway, bindings = env, method = "POST", origin = "https://queue.invalid", ctx,
   } = {}) {
     const request = new Request(`${origin}${path}`, {
       method, signal, headers: { "content-type": "application/json", ...headers },
       body: body === undefined || body instanceof Uint8Array ? body : JSON.stringify(body),
     });
     if (owner !== undefined) identities.set(request, owner);
-    return handler.fetch(request, bindings);
+    return handler.fetch(request, bindings, ctx);
   }
 
   function rpc(method, params, { id = "call-1", notification = false, ...options } = {}) {
@@ -76,9 +77,10 @@ function fixture(t, options) {
     return result;
   }
 
-  async function register(options = GPT) {
+  async function register(options = GPT, ctx) {
     const response = await send(REGISTRATION, { question: QUESTION, ...options }, {
       headers: { "x-crosscheck-registration-token": registerToken },
+      ctx,
     });
     assert.equal(response.status, 201);
     assert.equal(response.headers.get("cache-control"), "no-store");
@@ -489,6 +491,100 @@ for (const completionFirst of [true, false]) {
       }
     });
 }
+
+test("successful registration returns before cleanup and preserves unexpired rows",
+  TIME_LIMIT, async (t) => {
+    const f = fixture(t);
+    const registration = createRegistrationService({ db: f.db, questionEncryptionKey: f.env.CROSSCHECK_QUESTION_ENCRYPTION_KEY });
+    const cutoff = f.clock.now + METADATA_TTL_MS;
+    async function completeAt(at) {
+      f.clock.now = at;
+      const { test_question_id: id } = await registration.registerQuestion(OWNER, { question: QUESTION, ...GPT });
+      const job = await enqueue(f, id);
+      assert.equal((await f.worker(CLAIM, {})).status, 200);
+      await status(await f.worker(COMPLETE, receiptFor(job.id)), 200, "completed");
+      return { id, jobId: job.id };
+    }
+    const expired = await completeAt(cutoff - METADATA_TTL_MS);
+    const bodyOnly = await completeAt(cutoff - 600_000);
+    const live = await completeAt(cutoff - 600_000 + 1);
+    const result = ({ jobId }) => f.sql.prepare("SELECT * FROM job_results WHERE job_id = ?").get(jobId);
+    const liveResult = result(live);
+    const liveJob = storedJob(f, live.id);
+    const bodyBefore = result(bodyOnly);
+    const gate = Promise.withResolvers();
+    t.after(gate.resolve);
+    f.hooks.before = (statement) => {
+      if (statement.startsWith("UPDATE jobs SET state = 'expired'")) return gate.promise;
+    };
+    const pending = [];
+    f.clock.now = cutoff;
+
+    const fresh = await f.register(GPT, { waitUntil: (task) => pending.push(task) });
+    assert.equal(pending.length, 1);
+    assert.ok(result(expired).result_ciphertext);
+    assert.ok(result(bodyOnly).result_ciphertext);
+    gate.resolve();
+    await pending[0];
+
+    assert.equal(storedJob(f, expired.id), undefined);
+    assert.equal(result(expired), undefined);
+    assert.deepEqual({ ...result(bodyOnly) }, { ...bodyBefore, result_ciphertext: null });
+    assert.equal(storedJob(f, bodyOnly.id).state, "completed");
+    assert.deepEqual(result(live), liveResult);
+    assert.deepEqual(storedJob(f, live.id), liveJob);
+    assert.ok(f.sql.prepare("SELECT question_ciphertext FROM question_registrations WHERE id = ?").get(fresh).question_ciphertext);
+    assert.deepEqual(f.sql.prepare("PRAGMA foreign_key_check").all(), []);
+  });
+
+test("rejected registrations and repeated Worker claims do not trigger cleanup",
+  TIME_LIMIT, async (t) => {
+    const f = fixture(t);
+    const id = await f.register();
+    const saved = () => f.sql.prepare("SELECT * FROM question_registrations WHERE id = ?").get(id);
+    f.clock.now = saved().expires_at;
+    const pending = [];
+    const ctx = { waitUntil: (task) => pending.push(task) };
+    await status(await f.send(REGISTRATION, { question: QUESTION }, { ctx }), 401, "unauthorized");
+    await status(await f.send(REGISTRATION, { question: "" }, {
+      headers: { "x-crosscheck-registration-token": f.registerToken }, ctx,
+    }), 400, "invalid_arguments");
+    f.hooks.before = (statement) => {
+      if (statement.includes("INSERT INTO question_registrations")) throw new Error("registration write failed");
+    };
+    await status(await f.send(REGISTRATION, { question: QUESTION }, {
+      headers: { "x-crosscheck-registration-token": f.registerToken }, ctx,
+    }), 503, "queue_unavailable");
+    f.hooks.before = () => {};
+    for (let i = 0; i < 2; i += 1) {
+      assert.equal((await f.worker(CLAIM, {})).status, 204);
+    }
+    assert.equal(pending.length, 0);
+    assert.ok(saved().question_ciphertext);
+
+    await f.register();
+    assert.equal(saved().question_ciphertext, null);
+  });
+
+test("cleanup failure leaves the registration successful",
+  TIME_LIMIT, async (t) => {
+    const f = fixture(t);
+    const warning = t.mock.method(console, "warn", () => {});
+    f.hooks.before = (statement) => {
+      if (statement.startsWith("UPDATE jobs SET state = 'expired'")) throw new Error("private D1 details");
+    };
+    const pending = [];
+    const id = await f.register(GPT, { waitUntil: (task) => pending.push(task) });
+    assert.equal(pending.length, 1);
+    await pending[0];
+    const fallbackId = await f.register();
+    const read = f.sql.prepare("SELECT question_ciphertext FROM question_registrations WHERE id = ?");
+    assert.ok(read.get(id).question_ciphertext);
+    assert.ok(read.get(fallbackId).question_ciphertext);
+    assert.deepEqual(warning.mock.calls.map(({ arguments: args }) => args), [
+      ["CrossCheck registration cleanup failed"], ["CrossCheck registration cleanup failed"],
+    ]);
+  });
 
 test("cleanup honors registration and pickup boundaries, then reaps overdue metadata at its original cutoff",
   TIME_LIMIT, async (t) => {
