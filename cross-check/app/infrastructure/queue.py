@@ -1,7 +1,4 @@
 import asyncio
-import json
-import re
-from contextlib import aclosing
 from datetime import UTC, datetime
 from time import perf_counter
 from uuid import UUID
@@ -17,6 +14,20 @@ from app.domain.models import (
     WebEvidence,
     is_identifiable_web_url,
 )
+from app.infrastructure.sites import (
+    SITES_WHITESPACE,
+    SitesOriginError,
+    encode_json,
+    normalize_sites_origin,
+    post_sites_json,
+)
+
+__all__ = [
+    "QueueClient",
+    "SitesOriginError",
+    "normalize_sites_origin",
+    "serialize_sites_result",
+]
 
 _REQUEST_TIMEOUT = 5.0
 _STATUS_TIMEOUT = 2.0
@@ -37,40 +48,11 @@ _INPUT_FIELDS = {
     "reasoning_effort",
     "web_search",
 }
-_SITES_HOST = re.compile(
-    r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+chatgpt\.site",
-    re.ASCII | re.IGNORECASE,
-)
-# ECMAScript trim characters, including the BOM used by the Sites validator.
-_SITES_WHITESPACE = (
-    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
-    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
-)
 _WEB_ACTIONS = {
     Provider.GPT: {"web_search": "search", "web_fetch": "open_page"},
     Provider.CLAUDE: {"web_search": "WebSearch", "web_fetch": "WebFetch"},
 }
 _TARGET_EVIDENCE = {"web_fetch": "page_fetch", "find_in_page": "find_in_page"}
-
-
-class SitesOriginError(ValueError):
-    pass
-
-
-def normalize_sites_origin(site_url: str, trusted_host: str) -> str:
-    if len(trusted_host) > 253 or not _SITES_HOST.fullmatch(trusted_host):
-        raise SitesOriginError(
-            "CROSSCHECK_TRUSTED_SITES_HOST must be the approved chatgpt.site hostname."
-        )
-    origin = f"https://{trusted_host.lower()}"
-    if not site_url.isascii() or site_url.lower().removesuffix("/") not in (
-        origin,
-        f"{origin}:443",
-    ):
-        raise SitesOriginError(
-            "CROSSCHECK_SITES_URL must be the approved HTTPS origin."
-        )
-    return origin
 
 
 class QueueClient:
@@ -108,23 +90,18 @@ class QueueClient:
         response_limit: int,
         invalid_response: QueueError,
     ) -> tuple[int, dict[str, object]]:
-        request = httpx.Request(
-            "POST", self._site_url + path, headers=self._headers, content=body
-        )
         try:
-            async with asyncio.timeout(timeout_seconds):
-                response = await self._client.send(
-                    request, auth=None, follow_redirects=False, stream=True
-                )
-                async with aclosing(response):
-                    if response.status_code != 200:
-                        return response.status_code, {}
-                    try:
-                        return response.status_code, await _read_json(
-                            response, response_limit
-                        )
-                    except (TypeError, ValueError, RecursionError):
-                        raise invalid_response from None
+            return await post_sites_json(
+                self._client,
+                self._site_url + path,
+                self._headers,
+                body,
+                timeout_seconds=timeout_seconds,
+                response_limit=response_limit,
+                success_status=200,
+            )
+        except (TypeError, ValueError, RecursionError):
+            raise invalid_response from None
         except (TimeoutError, httpx.RequestError):
             raise QueueError("connection_failed", retryable=True) from None
 
@@ -168,7 +145,7 @@ class QueueClient:
             if (
                 job.options.provider not in self._enabled_providers
                 or job.seconds_remaining > _MAX_CROSSCHECK_SECONDS
-                or not job.question.strip(_SITES_WHITESPACE)
+                or not job.question.strip(SITES_WHITESPACE)
             ):
                 raise ValueError
         except (ValueError, TypeError, OverflowError):
@@ -187,7 +164,7 @@ class QueueClient:
     async def get_status(self, job_id: UUID, timeout_seconds: float) -> JobState:
         status, payload = await self._post(
             "/worker/status",
-            _encode_json({"job_id": str(job_id)}),
+            encode_json({"job_id": str(job_id)}),
             min(_STATUS_TIMEOUT, timeout_seconds),
             _MAX_ACK_BYTES,
             QueueError("invalid_job_status", job_scoped=True),
@@ -209,7 +186,7 @@ class QueueClient:
 
     async def complete(self, completion: JobCompletion, timeout_seconds: float) -> None:
         deadline = perf_counter() + timeout_seconds
-        body = _encode_json(
+        body = encode_json(
             {
                 "job_id": str(completion.job_id),
                 "execution_id": str(completion.execution_id),
@@ -263,49 +240,6 @@ def _http_error(status: int) -> QueueError:
     if status in (401, 403) or 300 <= status < 400:
         return QueueError("access_rejected")
     return QueueError(f"http_{status}", retryable=status in (408, 429) or status >= 500)
-
-
-def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate JSON key")
-        result[key] = value
-    return result
-
-
-def _invalid_json_constant(value: str) -> None:
-    raise ValueError("Invalid JSON constant")
-
-
-async def _read_json(response: httpx.Response, limit: int) -> dict[str, object]:
-    content_type = response.headers.get("content-type", "").split(";", 1)[0]
-    encoding = response.headers.get("content-encoding", "identity")
-    if (
-        content_type.strip().lower() != "application/json"
-        or encoding.lower() != "identity"
-    ):
-        raise ValueError("Unexpected JSON response headers")
-
-    body = bytearray()
-    async for chunk in response.aiter_bytes():
-        if len(body) + len(chunk) > limit:
-            raise ValueError("JSON response exceeds limit")
-        body.extend(chunk)
-    payload = json.loads(
-        body.decode("utf-8"),
-        object_pairs_hook=_unique_json_object,
-        parse_constant=_invalid_json_constant,
-    )
-    if not isinstance(payload, dict):
-        raise TypeError("Expected a JSON object")
-    return payload
-
-
-def _encode_json(payload: dict[str, object]) -> bytes:
-    return json.dumps(
-        payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-    ).encode("utf-8")
 
 
 def _sites_time(value: datetime) -> str:
@@ -390,7 +324,7 @@ def serialize_sites_result(completion: JobCompletion) -> dict[str, object]:
         return {"status": result.outcome}
 
     answer = result.answer
-    if not answer or not answer.strip(_SITES_WHITESPACE):
+    if not answer or not answer.strip(SITES_WHITESPACE):
         return {"status": "incomplete_response"}
     if (
         len(answer) > _MAX_RESULT_BYTES
@@ -428,6 +362,6 @@ def serialize_sites_result(completion: JobCompletion) -> dict[str, object]:
         },
     }
 
-    if len(_encode_json(payload)) > _MAX_RESULT_BYTES:
+    if len(encode_json(payload)) > _MAX_RESULT_BYTES:
         return {"status": "response_too_large"}
     return payload

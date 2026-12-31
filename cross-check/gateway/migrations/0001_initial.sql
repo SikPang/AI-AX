@@ -20,6 +20,7 @@ CREATE TABLE question_registrations (
     UNIQUE (id, owner_id, provider)
 ) STRICT;
 
+--> statement-breakpoint
 CREATE TABLE jobs (
     id TEXT PRIMARY KEY NOT NULL CHECK (
         length(CAST(id AS BLOB)) = 36
@@ -63,6 +64,7 @@ CREATE TABLE jobs (
     UNIQUE (id, claim_id)
 ) STRICT;
 
+--> statement-breakpoint
 CREATE TABLE job_results (
     job_id TEXT PRIMARY KEY NOT NULL,
     claim_id TEXT NOT NULL,
@@ -92,14 +94,21 @@ CREATE TABLE job_results (
     FOREIGN KEY (job_id, claim_id) REFERENCES jobs (id, claim_id) ON DELETE CASCADE
 ) STRICT;
 
+--> statement-breakpoint
 CREATE INDEX question_registrations_expiry ON question_registrations (expires_at);
+--> statement-breakpoint
 CREATE INDEX jobs_queue ON jobs (provider, queued_at, id) WHERE state = 'queued';
+--> statement-breakpoint
 CREATE INDEX jobs_pickup_expiry ON jobs (claim_by) WHERE state = 'queued';
+--> statement-breakpoint
 CREATE INDEX jobs_execution_expiry ON jobs (deadline_at) WHERE state = 'claimed';
+--> statement-breakpoint
 CREATE INDEX jobs_metadata_expiry ON jobs (metadata_expires_at) WHERE metadata_expires_at IS NOT NULL;
+--> statement-breakpoint
 CREATE INDEX job_results_payload_expiry ON job_results (result_expires_at)
     WHERE result_ciphertext IS NOT NULL;
 
+--> statement-breakpoint
 CREATE TRIGGER registrations_require_question
 BEFORE INSERT ON question_registrations
 BEGIN
@@ -110,6 +119,7 @@ BEGIN
 END;
 
 -- Retain registration metadata for lookup, with only one-way payload removal.
+--> statement-breakpoint
 CREATE TRIGGER registrations_guard_update
 BEFORE UPDATE ON question_registrations
 WHEN NEW.id IS NOT OLD.id OR NEW.owner_id IS NOT OLD.owner_id
@@ -121,6 +131,7 @@ BEGIN
     SELECT RAISE(ABORT, 'registration metadata is immutable; only payload removal is allowed');
 END;
 
+--> statement-breakpoint
 CREATE TRIGGER jobs_require_active_registration
 BEFORE INSERT ON jobs
 BEGIN
@@ -135,6 +146,7 @@ BEGIN
         WHERE EXISTS (SELECT 1 FROM jobs WHERE id = NEW.id OR registration_id = NEW.registration_id);
 END;
 
+--> statement-breakpoint
 CREATE TRIGGER jobs_guard_update
 BEFORE UPDATE ON jobs
 WHEN NEW.id IS NOT OLD.id OR NEW.registration_id IS NOT OLD.registration_id
@@ -166,6 +178,7 @@ BEGIN
     SELECT RAISE(ABORT, 'invalid job state transition or identity change');
 END;
 
+--> statement-breakpoint
 CREATE TRIGGER jobs_guard_delete
 BEFORE DELETE ON jobs
 WHEN OLD.finished_at IS NULL OR EXISTS (
@@ -176,6 +189,7 @@ BEGIN
     SELECT RAISE(ABORT, 'job must be terminal with its question payload removed');
 END;
 
+--> statement-breakpoint
 CREATE TRIGGER job_results_require_live_claim
 BEFORE INSERT ON job_results
 BEGIN
@@ -190,12 +204,14 @@ BEGIN
 END;
 
 -- A successful or failed Provider outcome commits together with job completion.
+--> statement-breakpoint
 CREATE TRIGGER job_results_complete_job
 AFTER INSERT ON job_results
 BEGIN
     UPDATE jobs SET state = 'completed', finished_at = NEW.committed_at WHERE id = NEW.job_id;
 END;
 
+--> statement-breakpoint
 CREATE TRIGGER job_results_guard_update
 BEFORE UPDATE ON job_results
 WHEN NEW.job_id IS NOT OLD.job_id OR NEW.claim_id IS NOT OLD.claim_id
@@ -208,6 +224,7 @@ BEGIN
 END;
 
 -- Expire result ciphertext separately and remove its receipt with job metadata.
+--> statement-breakpoint
 CREATE TRIGGER job_results_keep_receipt
 BEFORE DELETE ON job_results
 WHEN EXISTS (SELECT 1 FROM jobs WHERE id = OLD.job_id)

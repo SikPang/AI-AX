@@ -5,6 +5,10 @@
 - 상위 요구사항: [REQUIREMENTS.md](REQUIREMENTS.md)
 - 적용 범위: 개인용 MVP(P0) 및 P1 확장. 이 문서는 설계이며 구현 완료를 뜻하지 않는다.
 
+## 현재 구현 범위
+
+등록 CLI, 비공개 Sites MCP Gateway·D1, Mac Worker를 먼저 연결해 일반 Chat에서 한 건의 교차 검증을 완료하는 것이 목표예요. 아래 설계의 FastAPI 관리 API, React UI, PostgreSQL 이력 기능은 보류해요. 현재 배포 및 인증 준비 상태는 [Gateway 운영 연결 준비](../gateway/README.md#sites-빌드와-운영-연결)에 정리했어요.
+
 ## 1. 설계 결정
 
 | 결정 | 이유 |
@@ -21,10 +25,9 @@
 
 ```mermaid
 flowchart TD
-    U[사용자] --> UI[로컬 CLI / P1 React UI]
-    UI --> API[FastAPI: 로컬 관리 API]
-    API -->|등록 요청 HTTPS| GW[비공개 Sites MCP Gateway]
-    API -->|등록 ID와 Chat용 메시지| UI
+    U[사용자] --> CLI[로컬 등록 CLI]
+    CLI -->|등록 요청 HTTPS| GW[비공개 Sites MCP Gateway]
+    CLI -->|등록 ID와 Chat용 메시지| U
     U -->|메시지 직접 전송| A[일반 ChatGPT: Agent A]
     A <-->|MCP crosscheck / get_crosscheck_result| GW
     GW <--> D1[(D1: 등록 / Job / 암호화 결과)]
@@ -35,7 +38,6 @@ flowchart TD
     G --> GPT[구독 OAuth Responses API]
     C --> CL[구독 OAuth Claude Agent SDK]
     W -. P1 비민감 이력 .-> PG[(로컬 PostgreSQL)]
-    API -. P1 조회 .-> PG
 ```
 
 - Sites: JavaScript Worker로 MCP 계약, 소유권 검사, 질문 등록, 작업 큐, 결과 조회를 담당한다.
@@ -98,8 +100,8 @@ flowchart TD
 
 ```mermaid
 sequenceDiagram
-    participant U as 사용자 / 로컬 UI
-    participant L as 로컬 API
+    participant U as 사용자
+    participant L as 로컬 등록 CLI
     participant A as 일반 ChatGPT A
     participant S as Sites MCP / D1
     participant W as Mac Worker
@@ -167,7 +169,7 @@ stateDiagram-v2
 | 2 | Provider Port, Mock, Orchestrator | 선택, 오류 매핑, 독립성, timeout/취소 단위 테스트 |
 | 3 | GPT·Claude 어댑터 | SSE/SDK 가상 이벤트 및 공식 인증 경계 테스트, 실제 호출은 승인 시만 |
 | 4 | Queue client 및 Worker | 청구·실행·제출, 중복 제출, 종료·장애 처리 통합 테스트 |
-| 5 | FastAPI 로컬 관리 API + Sites 계약 | 등록/변조 거절, 최소 E2E, 기존 운영 PoC와 분리된 정식 경로 |
+| 5 | 로컬 등록 CLI + Sites 계약 | 등록/변조 거절, 최소 E2E, 기존 운영 PoC와 분리된 정식 경로 |
 | 6 | 복구·보안·TTL·취소 | 저장 후 재조회, 미인증/타 소유자 차단, 만료/유휴 정리, 취소 경쟁 테스트 |
 | 7 | P1 PostgreSQL 및 UI | 비민감 이력, 메시지 복사, 설치·실행 편의성 |
 

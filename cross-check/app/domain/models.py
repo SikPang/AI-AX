@@ -24,6 +24,12 @@ def validate_utf8(value: str) -> str:
 Utf8Text = Annotated[str, AfterValidator(validate_utf8)]
 
 
+PROVIDER_MODELS = {
+    Provider.GPT: "gpt-6.1-sol",
+    Provider.CLAUDE: "claude-sonnet-5-5",
+}
+
+
 class ProviderOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -34,15 +40,13 @@ class ProviderOptions(BaseModel):
 
     @model_validator(mode="after")
     def validate_provider_model(self) -> Self:
-        allowed_models = {
-            Provider.GPT: "gpt-6.1-sol",
-            Provider.CLAUDE: "claude-sonnet-5-5",
-        }
-
-        if self.model != allowed_models[self.provider]:
+        if self.model != PROVIDER_MODELS[self.provider]:
             raise ValueError("Invalid provider-model combination")
 
         return self
+
+
+MAX_QUESTION_BYTES = 8192
 
 
 class VerifiedJobInput(BaseModel):
@@ -60,7 +64,7 @@ class VerifiedJobInput(BaseModel):
         if not value.strip():
             raise ValueError("Question must not be blank")
 
-        if len(value.encode("utf-8")) > 8192:
+        if len(value.encode("utf-8")) > MAX_QUESTION_BYTES:
             raise ValueError("Question exceeds 8192 bytes")
 
         return value

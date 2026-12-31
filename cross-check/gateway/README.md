@@ -24,11 +24,42 @@
 
 토큰과 암호화 키는 서버 비밀 바인딩으로 주입해요. 등록, Job 생성, Claim에는 서로 다른 정규 Base64 키 두 개가 필요해요. 완료와 조회는 결과 키를 사용하고, 질문 키와 동일하게 설정된 결과 키는 거부해요. 등록과 Worker에 같은 토큰을 설정하거나 Worker 매핑을 해석할 수 없으면 해당 인증 요청을 거부해요. Worker가 보내는 `OAI-Sites-Authorization`은 Sites 접근 계층용이에요. Gateway는 소유권을 확인할 때 서버가 설정한 역할별 매핑만 사용해요.
 
-Chat 사용자 검증은 `createGateway({ verifyChatIdentity })`에서 주입해요. 이 함수는 플랫폼이 인증한 안정적인 사용자 ID를 반환해야 하고, 같은 소유자의 등록 ID 설정과 일치해야 해요. 현재 Sites가 `oai-authenticated-user-id`를 신뢰할 수 있는 신원으로 제공한다는 보장과, 모든 진입 경로에서 같은 이름의 클라이언트 헤더를 제거하고 검증된 값으로 바꾼다는 보장은 확인되지 않았어요. 기본 진입점은 검증기를 설정하지 않으며 원시 헤더와 요청 본문의 사용자 ID를 읽지 않아요. 검증기가 없거나 실패하면 두 도구는 `chat_user_required`를 반환해요. [Sites 호스팅 안내](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites)
+Chat 사용자 검증은 `createGateway({ verifyChatIdentity })`에 주입해요. 기본 진입점은 검증기를 주입하지 않아서 `crosscheck`와 `get_crosscheck_result`가 `chat_user_required`를 반환해요. Sites 통합 가이드는 플랫폼이 인증한 MCP 요청에 Site별 `oai-authenticated-user-id`를 제공한다고 안내해요. 이 프로젝트에서는 대상 Site의 `/mcp` 경로가 외부 입력 헤더를 제거하거나 덮어쓰는지, 직접 요청과 서비스 접근 요청에는 인증된 Chat 신원이 부여되지 않는지 아직 확인하지 않았어요. [Sites 호스팅 안내](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites)
 
 HTTP JSON은 실제 수신 바이트 수를 제한하고, 잘못된 UTF-8과 이스케이프를 해제했을 때 같은 이름인 중복 키를 거부해요. 본문을 받는 중 연결이 끊기면 읽기를 취소해요. [JSON 상호운용성 규격](https://www.rfc-editor.org/rfc/rfc8259)
 
 HTTP `Origin`이 있으면 `createGateway({ allowedMcpOrigins })`에 명시된 Origin만 허용해요. PoC의 호환 동작에 따라 MCP 라우팅 헤더가 있으면 본문과의 일치를 검사해요. 응답은 JSON이며 서버가 세션을 유지하지 않는 방식이에요. [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+
+## PoC 등록 CLI와 정식 계약
+
+| 항목 | PoC | 정식 CLI와 Gateway |
+| --- | --- | --- |
+| 등록 HTTP | `POST /owner/test-questions`에 Site 서비스 토큰, 등록 토큰, 원문 및 Provider 옵션 전송 | 동일한 경로·헤더·요청 필드를 사용해요. 대상 주소는 별도로 승인한 `chatgpt.site` HTTPS Origin에서 가져와요. |
+| 등록 응답 | HTTP 201 및 `status`, `test_question_id`, `expires_at` 반환 | 동일한 세 필드를 검사하고, 유효한 UUID와 UTC 만료 시각이 확인된 경우에만 Chat 메시지를 만들어요. |
+| 소유권 | PoC Site 전용 등록 토큰으로 접근 | Gateway의 등록 토큰이 `CROSSCHECK_REGISTRATION_OWNER_ID`에 매핑되고, MCP 호출의 검증된 Site별 사용자 ID와 일치해야 해요. |
+| 원문과 Chat 입력 | 파일 또는 `/done` 방식의 입력, PoC 전용 메시지 | UTF-8 파일 또는 표준 입력을 사용해요. 원문을 그대로 보내고, 등록 ID·설정·빈 `context`가 담긴 JSON과 Chat이 자체적으로 `initial_answer`를 작성하라는 지시를 출력해요. |
+
+등록과 Worker는 동일한 HTTPS Origin 검증, 프록시·리다이렉션 차단, 응답 크기 및 JSON 검증을 사용해요. 등록 POST는 자동 재시도하지 않아요. 성공 응답이 유실된 경우 등록 행이 이미 생겼을 수 있어요. CLI의 실행 방법은 [프로젝트 README](../README.md#질문-등록)에 있어요.
+
+## Sites 빌드와 운영 연결
+
+`cross-check/`에서 실행해요.
+
+```sh
+node gateway/scripts/build-sites.mjs
+node --test gateway/tests/build-sites.test.mjs
+```
+
+`gateway/dist/server/index.js`는 Worker ESM 진입점이에요. `gateway/dist/.openai/hosting.json`은 MCP와 `DB` 바인딩을 선언해요. `gateway/dist/.openai/drizzle/`에는 정식 SQL 두 건과 적용 순서를 담은 저널이 포함돼요. `0001_initial`은 테이블·인덱스·Trigger를 만들고, `0002_terminal_deadlines`는 종료 기한을 검사하는 Trigger를 추가해요. 각 Trigger 본문은 하나의 SQLite 문으로 패키징해요. [Drizzle SQL 구분자 문서](https://orm.drizzle.team/docs/drizzle-config-file#breakpoints)
+
+현재 산출물에는 Site ID가 없어요. 새 비공개 정식 Site 연결이 승인되면 `gateway/`를 Site 소스 루트로 사용하고 해당 Site의 `project_id`를 원본 `.openai/hosting.json`에 설정한 뒤 다시 빌드해요. 정식 Site의 D1 바인딩과 마이그레이션 대상이 맞는지 확인한 뒤 Sites 게시 경로로 적용해요. 기존 PoC Site와 그 마이그레이션 이력은 보존해요. 정식 Site에는 별도 비밀 바인딩과 D1을 준비해요.
+
+운영 연결에서 확인할 항목이에요.
+
+1. 정식 Site를 소유자 전용으로 설정하고, 인증된 Sites MCP 경로에서 받은 Site별 사용자 ID의 출처를 확인해요. 외부 제공 신원 헤더, 비인증 요청, CLI·Worker 서비스 접근이 Chat 사용자 신원으로 처리되지 않아야 해요.
+2. 확인한 동일 ID를 `CROSSCHECK_REGISTRATION_OWNER_ID`와 Worker 자격 증명의 `ownerIds`에 설정해요. 표시용 이메일과 PoC Site의 ID를 소유자 식별에 사용하지 않아요. 등록 토큰, Worker 토큰, 질문 키와 결과 키는 별도 비밀로 설정해요.
+3. 위 조건을 검증한 뒤 Sites가 인증한 `/mcp` 신원만 반환하는 `verifyChatIdentity` 어댑터를 연결해요. 미확인·누락·불일치는 기존처럼 차단해요.
+4. 승인된 정식 Site에서 D1 적용과 예약 정리 호출을 각각 확인해요. 모의 환경을 넘어서는 첫 교차 검증은 별도 모델 호출 승인 뒤 비민감 질문 한 건으로 진행해요.
 
 ## 대기와 결과 복구
 

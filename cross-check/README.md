@@ -2,7 +2,7 @@
 
 실제 일반 ChatGPT의 최초 답변을 독립적인 GPT 또는 Claude 답변과 비교 검증하는 개인용 AI 엔지니어링 포트폴리오예요. 단일 모델의 답변을 그대로 신뢰하는 대신, 별도의 독립 답변과 확인 가능한 근거를 바탕으로 최초 결론을 유지하거나 수정하는 흐름을 목표로 해요.
 
-**Week 2 · Day 8 전체 리뷰와 로컬 E2E 검증을 마쳤어요.** 정식 Gateway와 Mac Worker를 연결해 질문 등록부터 결과 복구까지 확인했어요.
+**현재 우선순위는 일반 Chat에서 CrossCheck AI를 실제로 사용하는 흐름이에요.** 질문 등록 CLI, 비공개 Sites MCP Gateway·D1, Mac Worker를 사용해요. FastAPI 확장, React UI, PostgreSQL 이력 저장은 보류해요.
 
 ## 핵심 설계
 
@@ -12,16 +12,16 @@
 - 구독 인증 정보는 Mac의 로컬 실행 환경에만 보관해요.
 - Worker의 큐 완료 확인과 Chat의 결과 수신을 별도 단계로 다뤄요. 완료 응답이 유실되면 Worker는 같은 결과 본문을 재전송해요.
 
-### 목표 아키텍처
+### 우선 구현 경로
 
 ```mermaid
 flowchart TD
-    U["사용자 / 로컬 UI"] --> L["FastAPI · 로컬 등록/조회"]
+    U["사용자"] --> L["Mac 등록 CLI"]
     U --> A["일반 ChatGPT · Agent A"]
     L --> S["Sites MCP Gateway"]
     A <-->|MCP| S
     S <--> D[("Cloudflare D1")]
-    W["Mac Worker"] <-->|HTTPS · claim/complete| S
+    W["Mac Worker"] <-->|HTTPS · claim/status/complete| S
     subgraph Engine["실행 엔진"]
         O["Orchestrator"]
         G["GPTProvider"]
@@ -50,7 +50,8 @@ flowchart TD
 | Day 8 STEP 1–6 | Gateway 스키마, 등록·Job 생성, Claim·완료, 결과 복구 및 HTTP·MCP 진입점 | 구현·로컬 SQLite 검증 완료 |
 | Day 8 STEP 7 | 데이터 보존 기한 적용, 명시적 취소, Worker 실행 상태 확인 및 정리 | 구현·로컬 검증 완료 |
 | Day 8 전체 리뷰 | 정식 Gateway·D1·Worker 정합성, 입력 검증, 보존 기한, 응답 유실 복구 | 구현·로컬 E2E 검증 완료 |
-| 다음 | 로컬 등록·조회 API, Sites 신원·예약 실행 확인과 운영 연동 | 예정 |
+| 운영 준비 | 등록 CLI, Sites 빌드 및 마이그레이션 패키징 | 로컬 검증 완료 |
+| 다음 | 비공개 Sites의 Chat 신원·예약 실행 확인과 운영 연결 | 승인 및 운영 검증 대기 |
 
 ### 현재 구현된 기능
 
@@ -60,7 +61,7 @@ flowchart TD
 - **ClaudeProvider:** Claude Agent SDK 0.2.192, 모델·effort 지원 여부 확인, 독립 세션·도구·환경 변수 격리, 공식 개인 구독 상태 확인, 자식 프로세스와 표준 입출력 기반 JSON 통신, 프롬프트 및 출력 경계 검증.
 - **Queue Client·Worker** — 활성 Provider의 구독 인증을 확인한 뒤 Job을 수령해요. Claim 왕복 시간을 실행 예산에 반영하고, 결과 전송 시 같은 Job ID·Execution ID·본문을 마감 내 최대 세 번 보내요. 서버는 Job의 원자적 청구와 완료 멱등성을 담당해요.
 - **Gateway** — 질문 등록과 Job 생성, 소유자 범위 내 Claim, 멱등 완료, 등록 ID 기반 MCP 결과 복구를 제공해요.
-- **FastAPI:** 초기 애플리케이션 및 `GET /health` 구현.
+- **질문 등록 CLI** — UTF-8 원문과 Provider 옵션을 등록한 뒤 Chat에 붙여 넣을 메시지를 생성해요.
 
 실제 보고하지 않은 모델·추론 강도·토큰 사용량을 임의로 추정하지 않으며, 웹 검색과 페이지 원문 조회를 별도로 기록해요.
 
@@ -83,24 +84,26 @@ flowchart TD
 | 영역 | 기술 |
 | --- | --- |
 | 런타임·의존성 | Python 3.12, uv |
-| 데이터 계약·백엔드 | Pydantic, FastAPI, Uvicorn |
+| 데이터 계약 | Pydantic |
 | 비동기 I/O | asyncio, HTTPX, subprocess |
 | AI 연동 | OpenAI Responses API, Sign in with ChatGPT OAuth, Claude Agent SDK |
 | 검증 | pytest, pytest-asyncio, Ruff |
 | 서비스 통합 (PoC 검증 / 정식 통합 예정) | ChatGPT Sites, MCP, Cloudflare D1 |
-| 확장 예정 | PostgreSQL, React·TypeScript, 데이터 처리 및 업무 자동화 |
+| 보류한 확장 | FastAPI 로컬 관리 API, PostgreSQL, React·TypeScript |
 
 ## 저장소 구조
 
 ```text
 app/
-├── main.py                 # FastAPI 초기 진입점
+├── register_question.py    # 정식 질문 등록 CLI
+├── main.py                 # 보류된 로컬 API의 초기 상태 확인 경로
 ├── domain/                  # 데이터 모델·오류 계약
 ├── application/
 │   ├── ports.py             # ProviderPort·QueuePort
 │   └── orchestrator.py      # 실행 흐름·결과 검증
 ├── infrastructure/
-│   └── queue.py             # Sites claim·complete 및 결과 직렬화
+│   ├── sites.py             # Sites HTTPS·JSON 공통 전송
+│   └── queue.py             # Sites claim·status·complete 및 결과 직렬화
 ├── providers/
 │   ├── mock.py              # 네트워크 없는 Mock
 │   ├── gpt.py               # GPT Responses API
@@ -121,16 +124,21 @@ docs/                        # 요구사항·아키텍처·학습 및 평가 기
 ```sh
 uv python install 3.12
 uv sync --locked
-uv run --locked uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+uv run --locked python -m app.register_question --help
+node gateway/scripts/build-sites.mjs
 ```
 
-다른 터미널에서 API 상태를 확인해요.
+빌드는 로컬에 `gateway/dist/`를 생성해요. 등록 CLI의 실제 전송은 승인된 정식 Sites 주소와 자격 증명이 준비된 뒤 실행해요.
+
+### 질문 등록
+
+승인된 `chatgpt.site` 호스트 이름을 `CROSSCHECK_TRUSTED_SITES_HOST`, 같은 HTTPS 출처를 `CROSSCHECK_SITES_URL`로 설정해요. Sites 서비스 토큰과 등록 토큰은 터미널의 숨김 입력으로 사용하거나 각각 `CROSSCHECK_SITES_TOKEN`, `CROSSCHECK_REGISTRATION_TOKEN`으로 비밀 관리 도구에서 주입해요.
 
 ```sh
-curl -i http://127.0.0.1:8000/health
+uv run --locked python -m app.register_question --question-file question.txt --provider gpt --reasoning-effort medium
 ```
 
-`/health`는 `200 OK`와 `{"status":"ok"}`를 반환해요. API 상태 확인과 오프라인 검증에는 모델 인증 정보가 필요하지 않아요.
+`--question-file`을 생략하면 표준 입력의 끝까지 읽어요. 파일의 CRLF, 앞뒤 공백, 마지막 줄바꿈을 유지해요. 웹 검색을 허용하려면 `--web-search`를 붙여요. 등록이 성공하면 표준 출력의 메시지를 등록 만료 전에 일반 Chat에 붙여 넣어요. [Gateway 운영 연결 준비](gateway/README.md#sites-빌드와-운영-연결)
 
 ### Worker
 
@@ -152,7 +160,7 @@ Worker를 시작하려면 실행 프로세스에 아래 환경 변수를 전달�
 | `CROSSCHECK_GPT_PLAN_CREDITS_DISABLED` | GPT를 선택했다면 계정에서 유료 크레딧을 끈 뒤 `1` |
 | `CROSSCHECK_CLAUDE_USAGE_CREDITS_DISABLED` | Claude를 선택했다면 계정에서 추가 사용량을 끈 뒤 `1` |
 
-두 크레딧 설정값은 사용자가 계정 설정을 확인했다는 뜻이에요. Worker는 기존 로컬 구독 인증을 확인하고 Sites 큐 조회를 시작해요. `Ctrl+C`로 종료할 수 있어요.
+두 크레딧 설정값은 사용자가 계정 설정을 확인했다는 뜻이에요. 실제 사용을 승인한 뒤 Worker를 실행하면 기존 로컬 구독 인증을 확인하고 Sites 큐 조회를 시작해요. `Ctrl+C`로 종료할 수 있어요.
 
 ```sh
 uv run --locked python -m app.worker
@@ -168,7 +176,7 @@ node --test gateway/tests/*.test.mjs poc/sites-mcp/test.mjs poc/experiments/resp
 git diff --check
 ```
 
-Python 테스트는 모의 HTTP 전송, 합성 SDK 메시지, 로컬 하위 프로세스를 사용해요. Gateway와 PoC 서버 테스트는 Node.js의 `node:sqlite`로 로컬 큐 동작을 검증해요. Day 8 E2E는 Python의 QueueClient·Worker를 표준 입출력으로 Gateway Fetch 핸들러에 연결하며, 실행에 Node.js가 필요해요.
+Python 테스트는 모의 HTTP 전송, 합성 SDK 메시지, 로컬 하위 프로세스를 사용해요. Gateway와 PoC 서버 테스트는 Node.js의 `node:sqlite`로 로컬 큐 동작을 검증해요. 로컬 E2E는 등록 CLI의 전송 코드와 Python QueueClient·Worker를 Gateway Fetch 핸들러에 연결해요. 실행에는 `node:sqlite`를 지원하는 Node.js가 필요해요.
 
 ## 프로젝트 문서
 

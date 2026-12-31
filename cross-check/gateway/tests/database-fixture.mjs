@@ -11,10 +11,10 @@ export function randomKey() {
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
 }
 
-export function createTestDatabase(t, { fixedClock = true } = {}) {
+export function createTestDatabase(t, { fixedClock = true, schema = SCHEMA } = {}) {
   const sql = new DatabaseSync(":memory:");
   t.after(() => sql.close());
-  sql.exec(SCHEMA);
+  sql.exec(schema);
   const clock = { now: START_TIME };
   if (fixedClock) {
     sql.function("unixepoch", (modifier) => {

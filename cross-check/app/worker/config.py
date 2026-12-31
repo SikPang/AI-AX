@@ -7,7 +7,7 @@ from pydantic import SecretStr
 
 from app.auth.profile import valid_token
 from app.domain.enums import Provider
-from app.infrastructure.queue import SitesOriginError, normalize_sites_origin
+from app.infrastructure.sites import SitesOriginError, normalize_sites_origin
 
 _CREDIT_CONFIRMATIONS = {
     Provider.GPT: "CROSSCHECK_GPT_PLAN_CREDITS_DISABLED",

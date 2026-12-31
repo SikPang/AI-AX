@@ -9,8 +9,10 @@ import pytest
 
 from app.application.orchestrator import Orchestrator
 from app.domain.enums import Provider
+from app.domain.models import ProviderOptions
 from app.infrastructure.queue import QueueClient
 from app.providers.mock import MockProvider
+from app.register_question import register_question
 from app.worker.worker import Worker
 
 BRIDGE = Path(__file__).resolve().parents[1] / "gateway/tests/worker-e2e.mjs"
@@ -100,26 +102,6 @@ async def test_registration_through_worker_and_recovery_with_lost_responses():
 
     async with gateway_process() as (secrets, exchange):
         owner = secrets["owner"]
-        registration = await exchange(
-            fetch_message(
-                "/owner/test-questions",
-                {"question": QUESTION} | OPTIONS,
-                headers={
-                    "x-crosscheck-registration-token": secrets["registrationToken"]
-                },
-            )
-        )
-        assert registration["status"] == 201
-        test_id = json.loads(registration["body"])["test_question_id"]
-        lookup = {"test_question_id": test_id}
-        input_args = (
-            lookup
-            | {"context": "", "question": QUESTION, "initial_answer": DRAFT}
-            | OPTIONS
-        )
-        queued = await exchange(
-            tool_message("crosscheck", input_args, owner, action="start_crosscheck")
-        )
 
         async def sites(request):
             response = await exchange(
@@ -142,6 +124,24 @@ async def test_registration_through_worker_and_recovery_with_lost_responses():
             )
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(sites)) as client:
+            test_id, _ = await register_question(
+                client,
+                site_url="https://local-test.chatgpt.site",
+                trusted_host="local-test.chatgpt.site",
+                sites_token="mocked-sites-gate",
+                registration_token=secrets["registrationToken"],
+                question=QUESTION,
+                options=ProviderOptions.model_validate(OPTIONS),
+            )
+            lookup = {"test_question_id": test_id}
+            input_args = (
+                lookup
+                | {"context": "", "question": QUESTION, "initial_answer": DRAFT}
+                | OPTIONS
+            )
+            queued = await exchange(
+                tool_message("crosscheck", input_args, owner, action="start_crosscheck")
+            )
             queue = QueueClient(
                 client,
                 "https://local-test.chatgpt.site",
