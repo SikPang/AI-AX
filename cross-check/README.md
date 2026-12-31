@@ -53,7 +53,8 @@ flowchart TD
 | 운영 준비 | 등록 CLI, Sites 빌드 및 마이그레이션 패키징 | 로컬 검증 완료 |
 | 비공개 운영 연결 | 새 Site·D1 배포, Chat 소유자와 등록 CLI·Worker의 소유 범위 연결 | 소유자 인증, 등록, 작업 수령·저장·재조회 확인 |
 | 정식 GPT 운영 검증 | 수정된 GPTProvider로 구독 OAuth 요청 1회, 일반 Chat·운영 D1·Worker 기록 대조 | `b_complete`, A·B 답변 일치, 추가 추론 없이 같은 결과 재조회 확인 |
-| 다음 | 별도 승인 후 Claude 운영 실행 확인, Sites 예약 정리 검증 | 검증 대기 |
+| 정식 Claude 운영 검증 | 개인 구독 세션 1회, 일반 Chat·운영 D1·Worker 기록 대조 | `web_search_failed` 저장·재조회 확인, B 답변 미확인 |
+| 다음 | Claude 오류 원인 분석 및 별도 승인 후 정상 답변 확인, Sites 예약 정리 검증 | 검증 대기 |
 
 ### 현재 구현된 기능
 
@@ -79,7 +80,8 @@ flowchart TD
 | 정식 Gateway 운영 연결 | Sites 소유자 신원과 등록·Worker의 소유 범위 일치 확인. 운영 D1에서 Job과 실행 결과 저장 및 MCP 재조회 확인 |
 | 정식 GPT 첫 운영 실행 (2026-12-31) | GPT-6.1 Sol, `low`, 웹 검색 꺼짐으로 1회 호출. HTTP 200 수신 후 `incomplete_response`를 저장했고, 재조회에서 같은 Job ID와 Execution ID를 반환. 첫 실행에서 B 답변을 확인하지 못함 |
 | 정식 GPT 수정 후 재검증 (2026-12-31) | 같은 질문·옵션을 새로 등록해 GPT 1회 호출. 일반 Chat에서 A의 독립 답변과 B의 정상 답변이 모두 63으로 일치했고, A가 교차 검증 완료를 확인. 두 MCP 호출과 운영 D1·Worker에서 동일 Job ID·Execution ID 및 `b_complete` 확인 |
-| Sites 예약 정리와 정식 Claude 실행 | 운영 미검증 |
+| 정식 Claude 첫 운영 실행 (2026-12-31) | Claude Sonnet 5.5, `low`, 웹 검색 꺼짐으로 개인 구독 SDK 세션 1회 실행. 운영 D1과 Worker, 일반 Chat 도구에서 동일 Job ID·Execution ID 및 `web_search_failed` 확인. B 답변 미확인 |
+| Sites 예약 정리 | 운영 미검증 |
 | 정량 품질 비교 | 사전 등록 12문항, 실측 미실행 |
 
 ### 정식 GPT 운영 실행 분석
@@ -90,7 +92,13 @@ PoC와 정식 Worker는 ChatGPT OAuth로 같은 Responses API에 질문과 모�
 
 Worker의 `GPT response` 경고는 Job ID, 분류된 실패 사유, HTTP 상태, 미디어 타입 분류, SSE 이벤트·텍스트 델타 개수, 완료 이벤트 수신 여부를 기록해요. 이를 통해 조기 연결 종료, 잘못된 UTF-8·SSE JSON, 모델의 실패·미완료 이벤트, 완료 상태 또는 답변 검증 실패를 구분할 수 있어요. 인증정보, 질문·답변 원문, 원격 헤더값이나 예외 메시지는 기록에서 제외해요.
 
-수정 후 운영 재검증에서 HTTP 200 응답의 `Content-Type`이 `missing`으로 분류됐어요. Worker는 SSE `response.completed`와 답변을 검증해 `b_complete`를 제출했고, D1은 해당 등록에 Job과 실행 결과를 각각 한 건 저장했어요. 일반 Chat의 재조회와 별도 읽기 전용 확인에서 같은 B 답변과 실행 식별자를 받았어요. Worker 기록에는 GPT 요청 한 건과 종료가 확인됐어요. Claude는 이번 검증에서 호출하지 않았어요.
+수정 후 운영 재검증에서 HTTP 200 응답의 `Content-Type`이 `missing`으로 분류됐어요. Worker는 SSE `response.completed`와 답변을 검증해 `b_complete`를 제출했고, D1은 해당 등록에 Job과 실행 결과를 각각 한 건 저장했어요. 일반 Chat의 재조회와 별도 읽기 전용 확인에서 같은 B 답변과 실행 식별자를 받았어요. Worker 기록에는 GPT 요청 한 건과 종료가 확인됐어요.
+
+### 정식 Claude 운영 실행
+
+계정의 추가 사용량이 꺼져 있음을 확인하고 개인 구독으로 실행했어요. Worker 기록에서 Claude Provider 실행 한 건과 SDK 질의 한 건을 확인했어요. SDK 내부 HTTP 전송 횟수는 계측하지 않았어요. 등록의 `web_search`는 `false`였고, 일반 Chat에서 A는 60을 답했지만 B 답변 없이 `web_search_failed`가 저장됐어요. 재조회는 동일한 Job과 실행의 실패 결과를 반환했고, Worker는 후속 실행 없이 종료됐어요.
+
+현재 Claude Provider의 `web_search_failed`는 도구 블록 검증 실패나 권한 거부에도 쓰여요. 운영 기록에는 해당 분기가 남아 있지 않아 실제 웹 검색 여부와 구체적인 실패 지점은 확인할 수 없어요.
 
 Day 7 검토 기록은 [Day 7 코드 리뷰](docs/learning/week2-day7.md)에 있어요.
 
