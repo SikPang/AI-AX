@@ -7,7 +7,7 @@
 
 ## 현재 구현 범위
 
-등록 CLI, 비공개 Sites MCP Gateway·D1, Mac Worker를 먼저 연결해 일반 Chat에서 한 건의 교차 검증을 완료하는 것이 목표예요. 아래 설계의 FastAPI 관리 API, React UI, PostgreSQL 이력 기능은 보류해요. 현재 배포 및 인증 준비 상태는 [Gateway 운영 연결 준비](../gateway/README.md#sites-빌드와-운영-연결)에 정리했어요.
+일반 Chat, 비공개 Sites MCP Gateway·D1, Mac Worker를 연결해 `@CrossCheck` 질문 한 번으로 교차 검증을 완료하는 것이 목표예요. 등록 CLI는 개발·진단용이에요. 아래 설계의 FastAPI 관리 API, React UI, PostgreSQL 이력 기능은 보류해요. 현재 배포 및 인증 준비 상태는 [Gateway 운영 연결 준비](../gateway/README.md#sites-빌드와-운영-연결)에 정리했어요.
 
 ## 1. 설계 결정
 
@@ -15,7 +15,7 @@
 |---|---|
 | 일반 ChatGPT를 Agent A로 유지 | 사용자가 실제로 사용하는 Chat 안에서 비교 검증한다. 자체 채팅 UI나 Codex로 대체하지 않는다. |
 | 비공개 Sites MCP + D1 + 로컬 Mac Worker 유지 | PoC에서 검증한 연결 경로를 유지한다. 구독 자격 증명을 클라우드로 전송하지 않는다. |
-| 등록 원문을 B 입력의 유일한 출처로 사용 | A가 생성한 질문이나 초안이 B의 독립성을 훼손하지 않도록 한다. MVP에서는 빈 context만 허용한다. |
+| 등록 원문을 B 입력의 유일한 출처로 사용 | A의 초안이 B의 독립성을 훼손하지 않도록 한다. 질문은 A가 `start_crosscheck`로 초안보다 먼저 전달하며, 실제 사용자 입력과의 일치는 보장하지 않는다. MVP에서는 빈 context만 허용한다. |
 | 로컬 모듈러 모놀리스 + 별도 Worker 프로세스 | 초기에는 분산 서비스의 운영 부담을 피한다. API 서버의 재시작이나 다중 실행으로 Worker가 중복 시작되지 않도록 분리한다. |
 | D1을 등록·Job·결과의 권위 저장소로 사용 | 원자적 청구, 멱등성 및 복구 정책을 한 곳에서 관리한다. PostgreSQL은 P1의 로컬 이력·평가용이며 실행 상태의 두 번째 권위 저장소가 아니다. |
 | 결과 저장과 응답 전달 분리 | 결과가 커밋된 이후 전달이 실패하면 재추론 없이 조회할 수 있어야 한다. |
@@ -25,11 +25,8 @@
 
 ```mermaid
 flowchart TD
-    U[사용자] --> CLI[로컬 등록 CLI]
-    CLI -->|등록 요청 HTTPS| GW[비공개 Sites MCP Gateway]
-    CLI -->|등록 ID와 Chat용 메시지| U
-    U -->|메시지 직접 전송| A[일반 ChatGPT: Agent A]
-    A <-->|MCP crosscheck / get_crosscheck_result| GW
+    U[사용자] -->|@CrossCheck 질문| A[일반 ChatGPT: Agent A]
+    A <-->|MCP start_crosscheck / crosscheck / get_crosscheck_result| GW[비공개 Sites MCP Gateway]
     GW <--> D1[(D1: 등록 / Job / 암호화 결과)]
     W[로컬 Worker] <-->|HTTPS claim / complete / 취소 확인| GW
     W --> O[Orchestrator]
@@ -43,7 +40,7 @@ flowchart TD
 - Sites: JavaScript Worker로 MCP 계약, 소유권 검사, 질문 등록, 작업 큐, 결과 조회를 담당한다.
 - Mac: Python Worker가 외부로 HTTPS 요청을 보내는 구조다. 로컬 API를 인터넷에 공개하지 않는다.
 - FastAPI: 로컬 등록·설정·상태/이력 조회 인터페이스다. ChatGPT의 MCP 요청을 직접 받는 서버가 아니다. 로컬 Worker와 실행 진입점은 분리한다.
-- React: 질문 입력, Provider 설정, 메시지 복사, 허용된 이력 조회를 담당한다. 사용자가 직접 Chat에 전송하며 브라우저 자동 전송은 구현하지 않는다.
+- React (보류): Provider 설정과 허용된 이력 조회를 담당한다. 질문은 일반 Chat에 입력한다.
 - PostgreSQL: P1에서 비민감 실행 이력 및 평가 데이터를 저장한다. D1 결과 본문을 기본 복제하지 않는다.
 
 ## 3. 기술 스택
@@ -85,6 +82,7 @@ flowchart TD
 |---|---|
 | Registration | registration_id, owner_id, question, provider_options, expires_at, job_id |
 | ProviderOptions | provider, model, reasoning_effort, web_search |
+| StartCrosscheckInput | request_id, question, ProviderOptions(선택) |
 | CrosscheckToolInput | test_question_id, registration_receipt, question, context(빈 문자열), initial_answer, ProviderOptions |
 | VerifiedJobInput | job_id, 검증된 등록 question, 빈 context, ProviderOptions, 실행 예산 |
 | ProviderResult | outcome, answer(성공 시), evidence, requested/reported model·effort, duration, token_usage(보고된 경우), error_code(실패 시) |
@@ -101,18 +99,15 @@ flowchart TD
 ```mermaid
 sequenceDiagram
     participant U as 사용자
-    participant L as 로컬 등록 CLI
     participant A as 일반 ChatGPT A
     participant S as Sites MCP / D1
     participant W as Mac Worker
     participant B as Provider B
-    U->>L: 질문 원문·설정 등록
-    L->>S: 소유자 등록 요청
-    Note over S: 등록과 Job 생성의 원자적 커밋
+    U->>A: @CrossCheck 질문
+    A->>S: start_crosscheck(request_id, 원문, 옵션)
+    Note over S: 소유권 확인 후 등록과 Job 생성의 원자적 커밋
+    S-->>A: 등록 ID·Job ID·등록 영수증 (B 결과 없음)
     par 일반 Chat의 독립 답변
-        S-->>L: 등록 ID·Job ID·등록 영수증
-        L-->>U: Chat용 메시지
-        U->>A: 메시지 직접 전송
         Note over A: 독립 최초 답변 작성
         A->>S: crosscheck(등록 ID, 영수증, 원문, 옵션, A 초안)
         Note over S: 소유권과 원문 검증 후 기존 Job 대기
@@ -129,11 +124,11 @@ sequenceDiagram
     A-->>U: 최종 답변 및 검증 상태
 ```
 
-반환 유실 시 `get_crosscheck_result(test_question_id)`로 인증된 소유자가 동일 저장 결과를 조회한다. 최초 응답에서 Job ID를 받지 못해도 등록 ID로 복구한다. 후속 턴 복구와 동일 턴 자동 복구는 별개이며 후자는 보장하지 않는다.
+반환 유실 시 `get_crosscheck_result(test_question_id, initial_answer)`로 인증된 소유자가 동일 저장 결과를 조회한다. `start_crosscheck` 응답을 받지 못하면 같은 `request_id`로 다시 호출해 같은 Job의 식별 정보를 받는다. 후속 턴 복구와 동일 턴 자동 복구는 별개이며 후자는 보장하지 않는다.
 
 ## 7. Job 상태와 복구 정책
 
-등록과 B Job 생성은 하나의 원자적 D1 배치에서 처리해요. 등록 프로토콜 2에서 CLI와 Gateway를 함께 갱신해요. MCP는 등록 영수증과 소유권을 확인한 뒤 저장된 Job을 조회해요. 결과 복구는 기존 등록 ID를 사용해요.
+등록과 B Job 생성은 하나의 원자적 D1 배치에서 처리해요. `start_crosscheck`는 소유자와 `request_id`에서 파생한 등록 ID로 반복 요청을 식별해요. CLI 경로는 등록 프로토콜 2를 사용해요. MCP는 등록 영수증과 소유권을 확인한 뒤 저장된 Job을 조회해요. 결과 복구는 기존 등록 ID를 사용해요.
 
 ```mermaid
 stateDiagram-v2
@@ -173,7 +168,7 @@ stateDiagram-v2
 | 2 | Provider Port, Mock, Orchestrator | 선택, 오류 매핑, 독립성, timeout/취소 단위 테스트 |
 | 3 | GPT·Claude 어댑터 | SSE/SDK 가상 이벤트 및 공식 인증 경계 테스트, 실제 호출은 승인 시만 |
 | 4 | Queue client 및 Worker | 청구·실행·제출, 중복 제출, 종료·장애 처리 통합 테스트 |
-| 5 | 로컬 등록 CLI + Sites 계약 | 등록/변조 거절, 최소 E2E, 기존 운영 PoC와 분리된 정식 경로 |
+| 5 | 등록 (Chat 도구·CLI) + Sites 계약 | 등록/변조 거절, 최소 E2E, 기존 운영 PoC와 분리된 정식 경로 |
 | 6 | 복구·보안·TTL·취소 | 저장 후 재조회, 미인증/타 소유자 차단, 만료/유휴 정리, 취소 경쟁 테스트 |
 | 7 | P1 PostgreSQL 및 UI | 비민감 이력, 메시지 복사, 설치·실행 편의성 |
 
@@ -181,7 +176,7 @@ Week 1은 1–5의 핵심 수직 통합을 목표로 하고 Week 2에는 남은 
 
 ## 10. 다음 설계 작업 및 Codex 공유 지침
 
-초기 개발 환경은 CrossCheck로 정리했다. 보류한 FastAPI 서버는 `/health`만 제공해 제거했으며, 현재 진입점은 질문 등록 CLI, Mac Worker, Sites MCP Gateway다. PoC 원본은 Git 이력에 보존하고, 평가 기록은 `docs/evaluation/`에서 관리한다.
+초기 개발 환경은 CrossCheck로 정리했다. 보류한 FastAPI 서버는 `/health`만 제공해 제거했으며, 현재 진입점은 Sites MCP Gateway, Mac Worker, 개발·진단용 질문 등록 CLI다. PoC 원본은 Git 이력에 보존하고, 평가 기록은 `docs/evaluation/`에서 관리한다.
 
 Codex는 본 문서와 REQUIREMENTS.md를 기준으로 요청받은 검토·테스트·문서 보조만 수행한다. 핵심 모듈 일괄 구현, 인증 우회, 추가 유료 호출, 운영 배포, 무단 의존성 추가는 금지한다. 정책안의 값이나 외부 계약을 바꾸려면 이유와 영향을 먼저 공유한다.
 

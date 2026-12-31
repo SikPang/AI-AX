@@ -20,7 +20,7 @@
 | A·B 병렬 실행 로컬 검증 | 모의 Provider로 A·B 실행 구간 중첩, 결과 대기 단축, 기존 Job 재조회 시 실행 1회 유지 확인. Python Gateway E2E 1개와 Gateway Node 테스트 78개 통과 |
 | A·B 병렬 실행 운영 준비 | 정식 비공개 Site 버전 7과 등록 프로토콜 2 CLI에서 등록 즉시 Job 생성과 Worker 청구를 확인했어요. 첫 GPT 준비에서는 검증 스크립트의 타이밍 측정 대기가 제한 시간을 넘겨 `timeout`이 저장됐어요. 일반 Chat의 두 도구, 운영 D1, Worker 기록이 일치했고 GPT 요청은 0회였어요. |
 | B 모델 기본값 변경과 운영 경로 정리 (2027-01-01) | 정식 비공개 Site 버전 8을 배포했어요. 배포 전후 운영 D1의 등록 10건, Job 7건, 실행 결과 7건에서 식별자·모델 설정·상태를 대조했고 일치했어요. MCP 읽기 전용 호출과 Claude 구독 모델 목록의 Sonnet 5.6 `high` 지원을 확인했어요. 새 GPT·Claude 모델의 교차 검증은 모의 Provider에서 실행했어요. |
-| 정량 품질 비교 | 사전 등록 12문항, 실측 미실행 |
+| Chat 시작 도구 로컬 검증 (2027-01-01) | `start_crosscheck` → Worker → `crosscheck` → 재조회를 모의 Provider와 SQLite로 확인했어요. 반복·동시 요청의 Job 1개 유지, 초안 없는 조회 거절, 만료 정리를 포함해 Gateway Node 테스트 83개, pytest 553개, Ruff lint·format, `git diff --check`를 통과했어요. 운영 배포와 실제 일반 Chat E2E는 하지 않았어요. |\n| 정량 품질 비교 | 사전 등록 12문항, 실측 미실행 |
 
 ## 정식 GPT 운영 실행 분석
 

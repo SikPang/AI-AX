@@ -9,7 +9,25 @@
 | `POST /worker/claim` | `X-CrossCheck-Worker-Token`에 매핑된 Worker와 허용 소유자 범위에서만 청구해요. 기존 Provider 활성화 헤더와 Claim 응답 필드를 사용해요. |
 | `POST /worker/complete` | 같은 Worker 인증을 적용하고, 실제 Job을 청구한 Worker인지 확인해요. 같은 Job·Execution ID의 재전송에는 `already_completed`를 반환해요. |
 | `POST /worker/status` | 해당 Job을 청구했고 현재 소유자 범위에도 포함되는 Worker에게 상태만 반환해요. |
-| `POST /mcp` | `initialize`, `server/discover`, `tools/list`는 공개 메타데이터를 반환해요. `crosscheck`, `get_crosscheck_result`는 검증된 Chat 사용자에게만 제공해요. |
+| `POST /mcp` | `initialize`, `server/discover`, `tools/list`는 공개 메타데이터를 반환해요. `start_crosscheck`, `crosscheck`, `get_crosscheck_result`는 검증된 Chat 사용자에게만 제공해요. |
+
+## MCP 도구
+
+| 도구 | 입력 | 동작 |
+| --- | --- | --- |
+| `start_crosscheck` | `request_id`, `question`, 선택 항목 `provider`·`model`·`reasoning_effort`·`web_search` | 질문을 등록하고 B Job을 만든 뒤 `test_question_id`, `registration_receipt`, `job_id`, `expires_at`, 적용된 설정을 바로 반환해요. 쓰기 도구예요. |
+| `crosscheck` | 위 식별 정보와 설정, `question`, 빈 `context`, `initial_answer` | 원문·설정을 검증하고 기존 B Job의 결과를 기다려요. |
+| `get_crosscheck_result` | `test_question_id`, `initial_answer` | 저장된 결과를 다시 조회해요. |
+
+B의 답변을 읽는 두 도구는 A의 `initial_answer`가 필요해요. 없거나 비어 있으면 `get_crosscheck_result`는 `initial_answer_required`를 반환해요. 초안은 저장하지 않고 Worker에도 전달하지 않아요.
+
+`request_id`는 `[A-Za-z0-9_-]` 16–64자예요. Gateway는 소유자와 `request_id`에서 등록 ID를, 등록 ID와 질문에서 Job ID를 파생해요. 파생 키는 질문 암호화 키에서 HKDF로 분리한 HMAC 키라서 별도 비밀값과 스키마 변경이 없어요.
+
+| 같은 `request_id`로 다시 호출 | 응답 |
+| --- | --- |
+| 질문과 설정이 같고 등록 TTL 15분 이내 | 같은 등록 ID와 Job ID. 영수증은 새로 발급하며 추가 Job은 만들지 않아요. |
+| 질문 또는 설정이 다름 | `request_id_conflict` |
+| 등록 TTL 경과 | `test_question_expired`. 만료 데이터가 삭제된 뒤에는 새 요청으로 처리해요. |
 
 ## 인증과 비밀 설정
 
@@ -23,7 +41,7 @@
 | `CROSSCHECK_QUESTION_ENCRYPTION_KEY` | 질문 암호화용 Base64 키. 디코딩한 길이는 32바이트예요. |
 | `CROSSCHECK_RESULT_ENCRYPTION_KEY` | 결과 암호화용 Base64 키. 질문용 키와 별도로 발급한 32바이트 키를 사용해요. |
 
-토큰과 암호화 키는 서버 비밀 바인딩으로 주입해요. 등록, Claim, `crosscheck`에는 서로 다른 정규 Base64 키 두 개가 필요해요. 완료와 결과 재조회는 결과 키를 사용하고, 질문 키와 동일하게 설정된 결과 키는 거부해요. 등록과 Worker에 같은 토큰을 설정하거나 Worker 매핑을 해석할 수 없으면 해당 인증 요청을 거부해요. Worker가 보내는 `OAI-Sites-Authorization`은 Sites 접근 계층용이에요. Gateway는 소유권을 확인할 때 서버가 설정한 역할별 매핑만 사용해요.
+토큰과 암호화 키는 서버 비밀 바인딩으로 주입해요. 등록, Claim, `start_crosscheck`, `crosscheck`에는 서로 다른 정규 Base64 키 두 개가 필요해요. 완료와 결과 재조회는 결과 키를 사용하고, 질문 키와 동일하게 설정된 결과 키는 거부해요. 등록과 Worker에 같은 토큰을 설정하거나 Worker 매핑을 해석할 수 없으면 해당 인증 요청을 거부해요. Worker가 보내는 `OAI-Sites-Authorization`은 Sites 접근 계층용이에요. Gateway는 소유권을 확인할 때 서버가 설정한 역할별 매핑만 사용해요.
 
 기본 Sites 어댑터는 `CROSSCHECK_VERIFIED_SITES_ORIGIN`에 지정한 소유자 전용 사이트의 `POST /mcp`에서만 동작해요. Sites가 전달한 `oai-authenticated-user-id`를 해당 Origin에 결합한 지문으로 바꾸고, `CROSSCHECK_REGISTRATION_OWNER_ID`와 일치할 때만 Chat 소유자로 처리해요. 앱 서비스 토큰을 들고 온 요청과 신원 또는 설정이 누락된 경우는 차단해요. 운영에서 같은 지문을 Worker의 `ownerIds`에 사용해요. 테스트나 다른 인증 환경에서는 `createGateway({ verifyChatIdentity })`로 검증기를 주입할 수 있어요. [Sites 호스팅 안내](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites)
 
@@ -32,6 +50,9 @@ HTTP JSON은 실제 수신 바이트 수를 제한하고, 잘못된 UTF-8과 이
 HTTP `Origin`이 있으면 `createGateway({ allowedMcpOrigins })`에 명시된 Origin만 허용해요. PoC의 호환 동작에 따라 MCP 라우팅 헤더가 있으면 본문과의 일치를 검사해요. 응답은 JSON이며 서버가 세션을 유지하지 않는 방식이에요. [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
 
 ## PoC 등록 CLI와 정식 계약
+
+일반 Chat 사용에는 `start_crosscheck`가 등록을 담당해요. 아래 CLI 경로는 개발·진단용으로 유지해요.
+
 
 | 항목 | PoC | 정식 CLI와 Gateway |
 | --- | --- | --- |
@@ -42,7 +63,7 @@ HTTP `Origin`이 있으면 `createGateway({ allowedMcpOrigins })`에 명시된 O
 
 모델과 추론 강도를 생략하면 Claude Sonnet 5.6과 `high`를 사용해요. `provider`만 `gpt`로 지정하면 GPT-6.2 Sol의 `high`를 사용해요. 기존 등록은 생성 당시의 모델과 추론 설정으로 처리해요.
 
-등록과 Worker는 동일한 HTTPS Origin 검증, 프록시·리다이렉션 차단, 응답 크기 및 JSON 검증을 사용해요. 등록 POST는 자동 재시도하지 않아요. 성공 응답이 유실된 경우 B Job이 이미 접수됐을 수 있어요. 구버전 CLI의 등록 요청은 B를 시작하기 전에 HTTP 409로 거부돼요. 기존에 저장된 결과는 `get_crosscheck_result`로 복구할 수 있어요. [CLI 실행 방법](../docs/USAGE.md#질문-등록)
+등록과 Worker는 동일한 HTTPS Origin 검증, 프록시·리다이렉션 차단, 응답 크기 및 JSON 검증을 사용해요. 등록 POST는 자동 재시도하지 않아요. 성공 응답이 유실된 경우 B Job이 이미 접수됐을 수 있어요. 구버전 CLI의 등록 요청은 B를 시작하기 전에 HTTP 409로 거부돼요. 기존에 저장된 결과는 `get_crosscheck_result`로 복구할 수 있어요. [CLI 실행 방법](../docs/USAGE.md#선택-cli-등록)
 
 ## Sites 빌드와 운영 연결
 
@@ -62,7 +83,8 @@ node --test gateway/tests/build-sites.test.mjs
 1. 정식 Site를 소유자 전용으로 설정하고, 인증된 Sites MCP 경로에서 받은 Site별 사용자 ID의 출처를 확인해요. 외부 제공 신원 헤더, 비인증 요청, CLI·Worker 서비스 접근이 Chat 사용자 신원으로 처리되지 않아야 해요.
 2. 확인한 사이트 범위 지문을 `CROSSCHECK_REGISTRATION_OWNER_ID`와 Worker 자격 증명의 `ownerIds`에 설정해요. 등록 토큰, Worker 토큰, 질문 키와 결과 키는 별도 비밀로 설정해요.
 3. 위 조건을 검증한 뒤 `CROSSCHECK_VERIFIED_SITES_ORIGIN`을 설정하고, 소유자 전용 접근 정책을 유지해요. 재배포 뒤 소유자의 읽기 전용 호출로 확인해요. 신원이 연결되기 전에는 `chat_user_required`를 반환해요.
-4. 승인된 정식 Site에서 D1 적용과 등록 후 만료 정리를 확인해요. 모의 환경을 넘어서는 첫 교차 검증은 별도 모델 호출 승인 뒤 비민감 질문 한 건으로 진행해요.
+4. 도구가 바뀐 배포 뒤에는 ChatGPT의 CrossCheck 플러그인 설정에서 **Refresh**로 도구 목록과 `instructions`를 다시 가져오고 새 대화에서 확인해요.
+5. 승인된 정식 Site에서 D1 적용과 등록 후 만료 정리를 확인해요. 모의 환경을 넘어서는 첫 교차 검증은 별도 모델 호출 승인 뒤 비민감 질문 한 건으로 진행해요.
 
 ### Mac의 운영 접속값
 
@@ -76,7 +98,7 @@ node --test gateway/tests/build-sites.test.mjs
 
 대기 상한은 117초이며, 플랫폼의 Chat 요청 한도는 아직 확인되지 않았어요. 요청에 취소 신호가 전달되면 새 조회를 멈추고 대기 타이머를 정리해요. 인증 이후 MCP 대기 한도를 넘기면 `mcp_wait_timeout`을 반환해요. 서버가 실제로 청구 기한 또는 실행 기한을 넘긴 Job을 확인했을 때는 각각 `worker_unavailable` 또는 `worker_timeout`을 반환해요. 이미 시작한 DB 작업, Job 실행 및 결과 보존은 각각의 서비스와 기한을 따라가요. [D1 바인딩의 타임아웃과 취소](https://developers.cloudflare.com/d1/worker-api/d1-database/)
 
-같은 등록으로 다시 `crosscheck`를 호출하면 이미 사용된 등록으로 응답해요. 완료 응답 유실이나 대기 종료 후에는 같은 등록 ID로 `get_crosscheck_result`를 호출해요. 소유자가 결과 보존 기간 안에 조회하면 원래 Job·Execution ID와 완료 결과를 같은 MCP 형식으로 받아요.
+같은 등록으로 다시 `crosscheck`를 호출해도 같은 Job을 조회해요. 완료 응답 유실이나 대기 종료 후에는 같은 등록 ID와 최초 답변으로 `get_crosscheck_result`를 호출해요. 소유자가 결과 보존 기간 안에 조회하면 원래 Job·Execution ID와 완료 결과를 같은 MCP 형식으로 받아요.
 
 ## 명시적 취소와 상태 조회
 
@@ -97,7 +119,7 @@ Worker는 Provider를 호출하기 전에 Claim을 확인하고 실행 중에는
 
 `cleanupExpiredData(db)`는 기존 스키마에서 동작하는 D1 트랜잭션 배치를 실행해요. 대기 또는 실행 기한을 넘긴 Job을 `expired` 또는 `timed_out`으로 전환하고, 원래 기한을 종료 시각으로 기록해요. `0002_terminal_deadlines.sql`의 Trigger도 이 시각과 명시적 취소 기한을 검사해요. 이미 생성된 유효한 Job의 질문은 등록 TTL이 지나도 Claim 전달에 필요할 때 보존해요. 만료된 미사용 질문과 종료된 Job의 질문 암호문, 저장한 지 10분이 지난 결과 암호문을 제거해요. Job 종료 후 24시간이 지나면 기존 외래 키로 Job과 완료 영수증을 함께 삭제해요. 참조가 없는 등록 행은 등록 만료 후 24시간이 지나면 삭제해요. 조회와 완료 확인은 정리 작업이 늦어져도 동일한 기한을 적용해요.
 
-`POST /owner/test-questions`가 질문을 저장한 뒤에만 정리를 시작해요. Sites와 같은 Cloudflare Worker에서는 `ctx.waitUntil()`로 정리 완료를 기다리지 않고 등록 응답을 반환해요. 실행 컨텍스트가 없는 직접 호출에서는 정리 시도가 끝나면 응답해요. 정리가 실패해도 이미 저장된 등록의 `201` 응답은 유지하고, 민감정보를 포함하지 않는 경고만 남겨요. Worker의 Claim 폴링은 이 배치를 실행하지 않아요. 새 등록이 없으면 실제 삭제가 지연될 수 있고, MCP 조회와 완료 검증은 기존 10분·24시간 기한을 적용해요. [Cloudflare Worker 실행 컨텍스트](https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil)
+`POST /owner/test-questions` 또는 `start_crosscheck`가 질문을 저장한 뒤에만 정리를 시작해요. Sites와 같은 Cloudflare Worker에서는 `ctx.waitUntil()`로 정리 완료를 기다리지 않고 등록 응답을 반환해요. 실행 컨텍스트가 없는 직접 호출에서는 정리 시도가 끝나면 응답해요. 정리가 실패해도 이미 저장된 등록의 `201` 응답은 유지하고, 민감정보를 포함하지 않는 경고만 남겨요. Worker의 Claim 폴링은 이 배치를 실행하지 않아요. 새 등록이 없으면 실제 삭제가 지연될 수 있고, MCP 조회와 완료 검증은 기존 10분·24시간 기한을 적용해요. [Cloudflare Worker 실행 컨텍스트](https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil)
 
 운영 D1의 기존 완료 실행 5건 모두 결과 만료 시각은 저장 후 10분, 메타데이터 만료 시각은 종료 후 24시간으로 기록돼 있었어요. 18:33:50(한국시간)에 5건 모두 결과 만료를 넘겼고, 5건 모두 `result_ciphertext`가 남아 있었어요. 가장 최근 실행을 만료 전후에 조회하니 `b_complete`에서 `result_expired`로 바뀌었어요. 관측 당시 24시간이 지난 실행은 없었고 최초 만료 예정은 2027-01-01 12:36:29(한국시간)이었어요. 10분 경계의 암호문 제거와 24시간 경계의 Job·완료 레코드 삭제는 로컬 SQLite 테스트에서 확인했어요.
 

@@ -1,4 +1,5 @@
-import { EXECUTION_AND_RETURN_MS, PICKUP_MS } from "./contracts.mjs";
+import { EXECUTION_AND_RETURN_MS, MAX_DRAFT_BYTES, PICKUP_MS, validText } from "./contracts.mjs";
+import { isObject } from "./http.mjs";
 
 export const MAX_WAIT_MS = PICKUP_MS + EXECUTION_AND_RETURN_MS;
 const REQUEST_CLOSED = Symbol("request closed");
@@ -32,7 +33,8 @@ async function pause(milliseconds, signal) {
 }
 
 export async function runToolCall({
-  name, args, verifyOwner, verifyRegisteredJob, results, requestSignal, waitTimeoutMs, pollIntervalMs,
+  name, args, verifyOwner, startCrosscheck, verifyRegisteredJob, results, requestSignal, waitTimeoutMs,
+  pollIntervalMs,
 }) {
   const controller = new AbortController();
   const { signal } = controller;
@@ -48,7 +50,13 @@ export async function runToolCall({
     if (owner === null) return { status: "chat_user_required" };
     authenticated = true;
     const read = (input) => untilAbort(() => results.readRegisteredResult(owner, input), signal);
-    if (name === "get_crosscheck_result") return await read(args);
+    if (name === "start_crosscheck") return await untilAbort(() => startCrosscheck(owner, args), signal);
+    if (name === "get_crosscheck_result") {
+      // Recovery also requires A's draft, so B cannot be read before one is submitted.
+      const { initial_answer, ...lookup } = isObject(args) ? args : {};
+      if (!validText(initial_answer, MAX_DRAFT_BYTES)) return { status: "initial_answer_required" };
+      return await read(lookup);
+    }
 
     const verified = await untilAbort(() => verifyRegisteredJob(owner, args, { signal }), signal);
     if (verified.status !== "verified") return verified;

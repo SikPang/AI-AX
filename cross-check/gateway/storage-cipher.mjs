@@ -40,6 +40,31 @@ export async function importStorageKey(value) {
   }
 }
 
+// A separate HMAC key derived from a storage key, for stable request identifiers.
+export async function importRequestKey(value) {
+  if (!validStorageKey(value)) throw new TypeError("Invalid storage key");
+  const bytes = decodeBase64(value);
+  try {
+    const base = await crypto.subtle.importKey("raw", bytes, "HKDF", false, ["deriveKey"]);
+    return await crypto.subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: encoder.encode("crosscheck.request-id") },
+      base, { name: "HMAC", hash: "SHA-256", length: 256 }, false, ["sign"],
+    );
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+// Return a keyed, repeatable UUID (version 8) for the given fields.
+export async function deriveUuid(key, fields) {
+  const tag = await crypto.subtle.sign("HMAC", key, encoder.encode(JSON.stringify(fields)));
+  const bytes = new Uint8Array(tag).slice(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x80;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 function parameters(iv, purpose, fields) {
   const additionalData = encoder.encode(JSON.stringify([purpose, ENVELOPE_VERSION, ...fields]));
   return { name: "AES-GCM", iv, additionalData, tagLength: TAG_BYTES * 8 };

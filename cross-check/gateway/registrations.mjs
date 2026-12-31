@@ -1,11 +1,12 @@
 import {
   DB_NOW_MS, EXECUTION_AND_RETURN_MS, MAX_DRAFT_BYTES, PICKUP_MS, REASONING_EFFORTS, VISIBLE_JOB,
-  isAuthenticatedId, isProviderModel, isWireUuid, modelForProvider, validText,
+  isAuthenticatedId, isProviderModel, isRequestId, isWireUuid, modelForProvider, validText,
 } from "./contracts.mjs";
 import {
   MAX_QUESTION_BYTES, MAX_REGISTRATION_RECEIPT_BYTES, importQuestionKey, sealQuestion,
   sealRegistrationReceipt, verifyRegistrationReceipt,
 } from "./question-cipher.mjs";
+import { deriveUuid, importRequestKey } from "./storage-cipher.mjs";
 
 const OPTION_FIELDS = ["provider", "model", "reasoning_effort", "web_search"];
 const REGISTRATION_FIELDS = ["question", ...OPTION_FIELDS];
@@ -71,10 +72,31 @@ function normalizeForDraftMatch(text) {
  */
 export function createRegistrationService({ db, questionEncryptionKey }) {
   let importedKey;
+  let importedRequestKey;
   const getKey = () => importedKey ??= importQuestionKey(questionEncryptionKey);
+  const getRequestKey = () => importedRequestKey ??= importRequestKey(questionEncryptionKey);
   const findRegistration = (id, ownerId) => db.prepare(FIND_REGISTRATION).bind(id, ownerId).first();
 
-  async function registerQuestion(authenticatedUserId, input) {
+  const registered = (row, jobId, receipt, expiresAt) => ({
+    status: "registered", test_question_id: row.id, job_id: jobId,
+    registration_receipt: receipt, expires_at: new Date(expiresAt).toISOString(),
+  });
+
+  // Answer a repeated request from the stored registration without queueing again.
+  // The derived Job ID binds the question even after the Worker erased its text.
+  async function replayRequest(key, ownerId, id, jobId, registration) {
+    const row = await findRegistration(id, ownerId);
+    if (!row) return null;
+    if (row.expires_at <= row.observed_at) return { status: "test_question_expired" };
+    const { question, provider, model, reasoning_effort, web_search } = registration;
+    if (row.job_id !== jobId || row.provider !== provider || row.model !== model ||
+        row.reasoning_effort !== reasoning_effort || Boolean(row.web_search) !== web_search) {
+      return { status: "request_id_conflict" };
+    }
+    return registered(row, jobId, await sealRegistrationReceipt(key, row, jobId, question), row.expires_at);
+  }
+
+  async function registerQuestion(authenticatedUserId, input, { requestId } = {}) {
     if (!isAuthenticatedId(authenticatedUserId)) return { status: "unauthorized" };
     const registration = parseRegistration(input);
     if (!registration) return { status: "invalid_arguments" };
@@ -82,32 +104,62 @@ export function createRegistrationService({ db, questionEncryptionKey }) {
 
     try {
       const key = await getKey();
+      let id = crypto.randomUUID();
+      let jobId = crypto.randomUUID();
+      let replay = () => null;
+      if (requestId !== undefined) {
+        const requestKey = await getRequestKey();
+        id = await deriveUuid(requestKey, ["registration", authenticatedUserId, requestId]);
+        jobId = await deriveUuid(requestKey, ["job", id, question]);
+        replay = () => replayRequest(key, authenticatedUserId, id, jobId, registration);
+        const repeated = await replay();
+        if (repeated) return repeated;
+      }
       const { registered_at } = await db.prepare(`SELECT ${DB_NOW_MS} AS registered_at`).first();
       if (!Number.isSafeInteger(registered_at)) return { status: "queue_unavailable" };
       const row = {
-        id: crypto.randomUUID(), owner_id: authenticatedUserId, provider, model, reasoning_effort,
+        id, owner_id: authenticatedUserId, provider, model, reasoning_effort,
         web_search: Number(web_search), registered_at,
       };
       const ciphertext = await sealQuestion(key, row, question);
-      const jobId = crypto.randomUUID();
       const receipt = await sealRegistrationReceipt(key, row, jobId, question);
-      const [registrationWrite, jobWrite] = await db.batch([
-        db.prepare(INSERT_REGISTRATION).bind(
-          row.id, row.owner_id, ciphertext, provider, model, reasoning_effort, row.web_search, registered_at, MAX_PENDING,
-        ),
-        db.prepare(INSERT_JOB).bind(jobId, row.id, ciphertext, PICKUP_MS, EXECUTION_AND_RETURN_MS),
-      ]);
-      const stored = registrationWrite.results[0];
-      const job = jobWrite.results[0];
-      if (!stored && !job) return { status: "queue_full" };
+      let writes;
+      try {
+        writes = await db.batch([
+          db.prepare(INSERT_REGISTRATION).bind(
+            row.id, row.owner_id, ciphertext, provider, model, reasoning_effort, row.web_search, registered_at,
+            MAX_PENDING,
+          ),
+          db.prepare(INSERT_JOB).bind(jobId, row.id, ciphertext, PICKUP_MS, EXECUTION_AND_RETURN_MS),
+        ]);
+      } catch (error) {
+        // A concurrent copy of this request may have committed first.
+        const repeated = await replay();
+        if (repeated) return repeated;
+        throw error;
+      }
+      const stored = writes[0].results[0];
+      const job = writes[1].results[0];
+      if (!stored && !job) return await replay() ?? { status: "queue_full" };
       if (!stored || job?.job_id !== jobId) return { status: "queue_unavailable" };
-      return {
-        status: "registered", test_question_id: row.id, job_id: jobId,
-        registration_receipt: receipt, expires_at: new Date(stored.expires_at).toISOString(),
-      };
+      return registered(row, jobId, receipt, stored.expires_at);
     } catch {
       return { status: "queue_unavailable" };
     }
+  }
+
+  // The Chat entry point: register the question it was given and return identifiers
+  // only. B's answer is never part of this response.
+  async function startCrosscheck(authenticatedUserId, args) {
+    if (!isAuthenticatedId(authenticatedUserId)) return { status: "chat_user_required" };
+    if (!isRecord(args)) return { status: "invalid_arguments" };
+    const { request_id: requestId, ...input } = args;
+    const registration = parseRegistration(input);
+    if (!registration || !isRequestId(requestId)) return { status: "invalid_arguments" };
+    const result = await registerQuestion(authenticatedUserId, input, { requestId });
+    if (result.status !== "registered") return result;
+    const { provider, model, reasoning_effort, web_search } = registration;
+    return { ...result, provider, model, reasoning_effort, web_search };
   }
 
   async function verifyRegisteredJob(authenticatedUserId, input, { signal } = {}) {
@@ -156,5 +208,5 @@ export function createRegistrationService({ db, questionEncryptionKey }) {
     }
   }
 
-  return { registerQuestion, verifyRegisteredJob };
+  return { registerQuestion, startCrosscheck, verifyRegisteredJob };
 }

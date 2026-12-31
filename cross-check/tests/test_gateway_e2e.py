@@ -4,6 +4,7 @@ import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from time import perf_counter
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -87,6 +88,7 @@ def result_payload(response):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["chat", "cli"])
 @pytest.mark.parametrize(
     ("provider", "model", "effort"),
     [
@@ -96,7 +98,7 @@ def result_payload(response):
     ],
 )
 async def test_parallel_registration_through_worker_and_recovery_with_lost_responses(
-    provider, model, effort
+    provider, model, effort, entry
 ):
     options = ProviderOptions(provider=provider, model=model, reasoning_effort=effort)
     jobs = []
@@ -142,16 +144,37 @@ async def test_parallel_registration_through_worker_and_recovery_with_lost_respo
             )
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(sites)) as client:
-            registered = await register_question(
-                client,
-                site_url="https://local-test.chatgpt.site",
-                trusted_host="local-test.chatgpt.site",
-                sites_token="mocked-sites-gate",
-                registration_token=secrets["registrationToken"],
-                question=QUESTION,
-                options=options,
-            )
-            lookup = {"test_question_id": registered.registration_id}
+            if entry == "chat":
+                started = result_payload(
+                    await exchange(
+                        tool_message(
+                            "start_crosscheck",
+                            {"request_id": str(uuid4()), "question": QUESTION}
+                            | options.model_dump(mode="json"),
+                            owner,
+                        )
+                    )
+                )
+                assert started["status"] == "registered"
+                assert "answer" not in started
+                registration_id = started["test_question_id"]
+                job_id = started["job_id"]
+                receipt = started["registration_receipt"]
+            else:
+                registered = await register_question(
+                    client,
+                    site_url="https://local-test.chatgpt.site",
+                    trusted_host="local-test.chatgpt.site",
+                    sites_token="mocked-sites-gate",
+                    registration_token=secrets["registrationToken"],
+                    question=QUESTION,
+                    options=options,
+                )
+                registration_id = registered.registration_id
+                job_id = registered.job_id
+                receipt = registered.verification_receipt
+            lookup = {"test_question_id": registration_id}
+            recovery = lookup | {"initial_answer": DRAFT}
             queue = QueueClient(
                 client,
                 "https://local-test.chatgpt.site",
@@ -162,7 +185,7 @@ async def test_parallel_registration_through_worker_and_recovery_with_lost_respo
             )
             worker = Worker(queue, Orchestrator({provider: CountingMockProvider(0.18)}))
             job = await queue.claim()
-            assert str(job.job_id) == registered.job_id
+            assert str(job.job_id) == job_id
             async with asyncio.TaskGroup() as tasks:
                 tasks.create_task(worker.process_job(job))
                 try:
@@ -176,7 +199,7 @@ async def test_parallel_registration_through_worker_and_recovery_with_lost_respo
                             "context": "",
                             "question": QUESTION,
                             "initial_answer": DRAFT,
-                            "registration_receipt": registered.verification_receipt,
+                            "registration_receipt": receipt,
                         }
                         | options.model_dump(mode="json")
                     )
@@ -194,15 +217,17 @@ async def test_parallel_registration_through_worker_and_recovery_with_lost_respo
         # represents the caller after that response is lost in transit.
         discarded = result_payload(await exchange({"action": "finish_result_wait"}))
         recovered = result_payload(
-            await exchange(tool_message("get_crosscheck_result", lookup, owner))
+            await exchange(tool_message("get_crosscheck_result", recovery, owner))
         )
         assert recovered == discarded
         assert recovered["status"] == "b_complete"
         assert recovered["answer"] == "Mock response"
-        assert recovered["job_id"] == registered.job_id
+        assert recovered["job_id"] == job_id
         assert recovered["execution_id"] == json.loads(completions[0])["execution_id"]
         assert result_payload(
-            await exchange(tool_message("get_crosscheck_result", lookup, "other-user"))
+            await exchange(
+                tool_message("get_crosscheck_result", recovery, "other-user")
+            )
         ) == {"status": "job_not_found"}
         assert (
             result_payload(
@@ -217,7 +242,7 @@ async def test_parallel_registration_through_worker_and_recovery_with_lost_respo
     assert executed.question == QUESTION
     assert executed.context == ""
     assert DRAFT not in repr(executed)
-    assert registered.verification_receipt not in repr(executed)
+    assert receipt not in repr(executed)
     assert provider_start < a_end and a_start < provider_end
     serial_reference = (a_end - a_start) + (provider_end - provider_start)
     parallel_elapsed = max(a_end, provider_end) - min(a_start, provider_start)

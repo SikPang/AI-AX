@@ -3,6 +3,8 @@ const MODELS = new Map([
   ["claude", ["claude-sonnet-5-6", "claude-sonnet-5-5"]],
 ]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const REQUEST_ID_PATTERN = "^[A-Za-z0-9_-]{16,64}$";
+const REQUEST_ID = new RegExp(REQUEST_ID_PATTERN);
 const encoder = new TextEncoder();
 
 export const METADATA_TTL_MS = 24 * 60 * 60 * 1000;
@@ -41,6 +43,10 @@ export function isScopedWorker(worker) {
 
 export function isWireUuid(value) {
   return typeof value === "string" && value.length === 36 && UUID.test(value);
+}
+
+export function isRequestId(value) {
+  return typeof value === "string" && REQUEST_ID.test(value);
 }
 
 export function validText(value, maxBytes) {

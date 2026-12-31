@@ -7,27 +7,34 @@
 ```sh
 uv python install 3.12
 uv sync --locked
-uv run --locked python -m app.register_question --help
 node gateway/scripts/build-sites.mjs
 ```
 
-빌드는 로컬에 `gateway/dist/`를 생성해요. 등록 CLI의 실제 전송은 승인된 정식 Sites 주소와 자격 증명이 준비된 뒤 실행해요.
+빌드는 로컬에 `gateway/dist/`를 생성해요. 배포 절차는 [Gateway 운영 연결 준비](../gateway/README.md#sites-빌드와-운영-연결)를 따라요.
 
-## 질문 등록
+## 질문하기
 
-승인된 `chatgpt.site` 호스트 이름을 `CROSSCHECK_TRUSTED_SITES_HOST`, 같은 HTTPS 출처를 `CROSSCHECK_SITES_URL`로 설정해요. Sites 서비스 토큰과 등록 토큰은 터미널의 숨김 입력으로 사용하거나 각각 `CROSSCHECK_SITES_TOKEN`, `CROSSCHECK_REGISTRATION_TOKEN`으로 비밀 관리 도구에서 주입해요.
+1. Mac에서 [Worker](#worker)를 실행해요.
+2. 새 일반 Chat에서 **CrossCheck** 플러그인을 선택해요(`@CrossCheck`).
+3. 질문을 평소처럼 입력해요.
+4. ChatGPT가 도구 승인을 요청하면 허용해요.
 
-```sh
-uv run --locked python -m app.register_question --question-file question.txt
-```
+ChatGPT는 같은 턴에서 `start_crosscheck` → 독립 답변 작성 → `crosscheck` 순서로 호출한 뒤, B의 답변과 근거를 확인하고 최종 답변을 보여 줘요. 등록 ID와 영수증은 도구 사이에서 ChatGPT가 전달하므로 직접 입력할 값은 없어요.
 
-B의 기본 모델은 Claude Sonnet 5.6이고 추론 강도는 `high`예요. `--provider gpt`를 붙이면 GPT-6.2 Sol의 `high`를 사용해요. 추론 강도는 `--reasoning-effort`로 바꿀 수 있어요.
+B의 기본 모델은 Claude Sonnet 5.6, 추론 강도는 `high`, 웹 검색은 꺼짐이에요. 바꾸려면 "GPT로 교차 검증해 줘", "추론 강도 medium으로", "웹 검색을 허용해 줘"처럼 질문에 적어요. 선택한 Provider의 Worker가 실행 중이어야 해요. Worker가 12초 안에 작업을 가져가지 않으면 `worker_unavailable`이 돼요.
 
-`--question-file`을 생략하면 표준 입력의 끝까지 읽어요. 파일의 CRLF, 앞뒤 공백, 마지막 줄바꿈을 유지해요. 웹 검색을 허용하려면 `--web-search`를 붙여요.
+### 플랫폼 제약
 
-등록 전에 선택한 Provider의 Worker가 대기 중이어야 해요. 등록이 성공하면 B는 다음 폴링에서 최대 12초 내에 Job을 청구할 수 있어요. 일반 Chat에서 `@CrossCheck`를 선택하고 CLI가 출력한 메시지 전체를 JSON 블록까지 붙여 넣어요. A는 독립 답변을 작성한 뒤 `crosscheck`로 같은 B Job의 결과를 기다려요. 저장된 B 답변은 완료 후 10분간 조회할 수 있어요. 등록 프로토콜 2를 사용하는 CLI와 Gateway를 함께 적용해야 해요. [Gateway 운영 연결 준비](../gateway/README.md#sites-빌드와-운영-연결)
+- **도구 승인:** `start_crosscheck`는 질문을 저장하고 외부 모델에 보내는 쓰기 도구라서, ChatGPT가 기본적으로 승인을 요청해요. 승인 선택은 해당 대화에서만 기억할 수 있고 새 대화에서는 다시 물어요. `crosscheck`와 `get_crosscheck_result`는 읽기 전용으로 선언해요. [ChatGPT Developer mode 안내](https://developers.openai.com/api/docs/guides/developer-mode)
+- **호출 순서:** Gateway는 도구 설명과 MCP `instructions`로 순서를 안내할 뿐, ChatGPT의 도구 호출을 강제할 수 없어요. 답변에 교차 검증 결과가 없으면 도구 호출 내역을 확인해요. 서버는 A의 답변이 제출되기 전에는 B의 결과를 주지 않지만, 제출한 답변이 B와 독립적으로 작성됐는지는 확인할 수 없어요.
+- **질문 원문:** 서버는 `start_crosscheck`와 `crosscheck`의 질문이 같은지 검증해요. 사용자가 Chat에 입력한 문장과 같은지는 확인할 수 없어요.
+- **맥락:** B는 질문 문장만 받아요. 이전 대화나 첨부 파일을 가리키는 질문은 B가 알 수 있도록 내용을 함께 적어요.
+- **크기:** 질문은 UTF-8 8,192바이트, A의 최초 답변은 16,384바이트까지예요.
+- **대기 시간:** `crosscheck`는 최대 117초를 기다려요. ChatGPT의 도구 호출 제한 시간은 확인하지 못했어요. 응답이 끊기면 "CrossCheck 결과를 다시 가져와 줘"라고 요청해요. 결과는 완료 후 10분 동안 조회할 수 있어요.
 
-일반 Chat에 질문 본문만 입력하면 등록 정보가 생기지 않아요. `crosscheck`에는 CLI가 발급한 `test_question_id`와 `registration_receipt`가 모두 필요해요. `original_question_unverified`가 반환됐으면 기존 등록의 CLI 출력 전체를 사용해요. 아직 등록하지 않은 질문은 CLI에서 먼저 등록해요.
+### 선택: CLI 등록
+
+`python -m app.register_question`은 개발과 진단용으로 남아 있어요. 일반 사용에는 필요 없어요. 사용법은 `--help`로 확인해요.
 
 ## Worker
 
@@ -78,4 +85,4 @@ node --test gateway/tests/*.test.mjs
 git diff --check
 ```
 
-Python 테스트는 모의 HTTP 전송, 합성 SDK 메시지, 로컬 하위 프로세스를 사용해요. Gateway 테스트는 Node.js의 `node:sqlite`로 로컬 큐 동작을 검증해요. 로컬 E2E는 등록 CLI의 전송 코드와 Python QueueClient·Worker를 Gateway Fetch 핸들러에 연결해요. 실행에는 `node:sqlite`를 지원하는 Node.js가 필요해요.
+Python 테스트는 모의 HTTP 전송, 합성 SDK 메시지, 로컬 하위 프로세스를 사용해요. Gateway 테스트는 Node.js의 `node:sqlite`로 로컬 큐 동작을 검증해요. 로컬 E2E는 Python QueueClient·Worker를 Gateway Fetch 핸들러에 연결해 `start_crosscheck` 경로와 CLI 등록 경로를 모두 실행해요. 실행에는 `node:sqlite`를 지원하는 Node.js가 필요해요.

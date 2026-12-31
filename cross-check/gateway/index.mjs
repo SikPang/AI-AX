@@ -20,6 +20,31 @@ const COMPLETION_PATH = "/worker/complete";
 const MCP_PATH = "/mcp";
 const POST_ROUTES = new Set([REGISTRATION_PATH, CANCEL_PATH, CLAIM_PATH, COMPLETION_PATH, STATUS_PATH, MCP_PATH]);
 
+// The registration is committed. A failed cleanup must not turn it into a retry.
+async function cleanupAfterRegistration(db, ctx) {
+  const cleanup = cleanupExpiredData(db).catch(() => {
+    console.warn("CrossCheck registration cleanup failed");
+  });
+  if (typeof ctx?.waitUntil === "function") ctx.waitUntil(cleanup);
+  else await cleanup;
+}
+
+function toolServices(services, ctx) {
+  if (!validStorageKeys(services)) {
+    const unavailable = () => ({ status: "queue_unavailable" });
+    return { startCrosscheck: unavailable, verifyRegisteredJob: unavailable };
+  }
+  const { startCrosscheck, verifyRegisteredJob } = createRegistrationService(services);
+  return {
+    verifyRegisteredJob,
+    async startCrosscheck(owner, args) {
+      const result = await startCrosscheck(owner, args);
+      if (result.status === "registered") await cleanupAfterRegistration(services.db, ctx);
+      return result;
+    },
+  };
+}
+
 async function handleOwner(path, request, env, services, ctx) {
   const owner = await authenticateRegistration(request, env);
   if (owner === null) return jsonResponse(401, { status: "unauthorized" });
@@ -38,12 +63,7 @@ async function handleOwner(path, request, env, services, ctx) {
     return jsonResponse(result.status === "queue_unavailable" ? 503 : 400, result);
   }
 
-  // The registration is committed. A failed cleanup must not turn it into a retry.
-  const cleanup = cleanupExpiredData(services.db).catch(() => {
-    console.warn("CrossCheck registration cleanup failed");
-  });
-  if (typeof ctx?.waitUntil === "function") ctx.waitUntil(cleanup);
-  else await cleanup;
+  await cleanupAfterRegistration(services.db, ctx);
   return jsonResponse(201, result);
 }
 
@@ -95,9 +115,7 @@ export function createGateway({
         name,
         args,
         verifyOwner: () => authenticateChat(request, env, verifyChatIdentity),
-        verifyRegisteredJob: validStorageKeys(services)
-          ? createRegistrationService(services).verifyRegisteredJob
-          : () => ({ status: "queue_unavailable" }),
+        ...toolServices(services, ctx),
         results: createResultService(services),
         requestSignal: request.signal,
         waitTimeoutMs,
