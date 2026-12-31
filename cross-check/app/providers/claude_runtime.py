@@ -47,6 +47,8 @@ from app.domain.models import (
 from app.providers.claude import (
     MAX_JOB_BYTES,
     MAX_RESULT_BYTES,
+    ClaudeDiagnostic,
+    ClaudeRuntimeReply,
     build_claude_env,
     failure_result,
     load_json,
@@ -64,9 +66,23 @@ MAX_WEB_ENTRIES = 256
 
 
 class ClaudeRuntimeError(Exception):
-    def __init__(self, code: ProviderErrorCode) -> None:
+    def __init__(
+        self, code: ProviderErrorCode, diagnostic: ClaudeDiagnostic | None = None
+    ) -> None:
         super().__init__(code.value)
         self.code = code
+        self.diagnostic = diagnostic
+
+
+def _tool_failure(
+    job: VerifiedJobInput, diagnostic: ClaudeDiagnostic
+) -> ClaudeRuntimeError:
+    code = (
+        ProviderErrorCode.WEB_SEARCH_FAILED
+        if job.options.web_search
+        else ProviderErrorCode.MODEL_CALL_FAILED
+    )
+    return ClaudeRuntimeError(code, diagnostic)
 
 
 @dataclass(frozen=True)
@@ -76,6 +92,7 @@ class ClaudeResponse:
     reported_effort: str | None
     result: ResultMessage
     evidence: WebEvidence
+    web_diagnostic: ClaudeDiagnostic | None = None
 
 
 def build_sdk_options(
@@ -217,6 +234,7 @@ async def collect_sdk_response(
     text_bytes = 0
     calls: dict[str, WebToolEvent] = {}
     sources: list[WebSource] = []
+    web_diagnostic = None
     result = None
 
     async for message in messages:
@@ -261,20 +279,19 @@ async def collect_sdk_response(
 
                 elif isinstance(block, ToolUseBlock):
                     if not job.options.web_search or block.name not in WEB_TOOLS:
-                        raise ClaudeRuntimeError(ProviderErrorCode.WEB_SEARCH_FAILED)
+                        raise _tool_failure(job, ClaudeDiagnostic.UNEXPECTED_TOOL_USE)
                     if (
                         not isinstance(block.id, str)
                         or not block.id.strip()
                         or block.id in calls
                         or len(calls) >= MAX_WEB_ENTRIES
+                        or not isinstance(block.input, dict)
                     ):
-                        raise ClaudeRuntimeError(ProviderErrorCode.WEB_SEARCH_FAILED)
+                        raise _tool_failure(job, ClaudeDiagnostic.INVALID_TOOL_USE)
 
-                    if not isinstance(block.input, dict):
-                        raise ClaudeRuntimeError(ProviderErrorCode.WEB_SEARCH_FAILED)
                     url = block.input.get("url") if block.name == "WebFetch" else None
                     if block.name == "WebFetch" and not _allowed_fetch_url(url):
-                        raise ClaudeRuntimeError(ProviderErrorCode.WEB_SEARCH_FAILED)
+                        raise _tool_failure(job, ClaudeDiagnostic.BLOCKED_WEB_TARGET)
                     calls[block.id] = WebToolEvent(
                         tool_name="web_search"
                         if block.name == "WebSearch"
@@ -283,10 +300,10 @@ async def collect_sdk_response(
                         target_url=url,
                     )
 
-                elif isinstance(
-                    block, (ServerToolUseBlock, ServerToolResultBlock, ToolResultBlock)
-                ):
-                    raise ClaudeRuntimeError(ProviderErrorCode.WEB_SEARCH_FAILED)
+                elif isinstance(block, (ServerToolUseBlock, ServerToolResultBlock)):
+                    raise _tool_failure(job, ClaudeDiagnostic.UNEXPECTED_SERVER_TOOL)
+                elif isinstance(block, ToolResultBlock):
+                    raise _tool_failure(job, ClaudeDiagnostic.UNEXPECTED_TOOL_RESULT)
 
         elif isinstance(message, UserMessage) and isinstance(message.content, list):
             blocks = [
@@ -295,8 +312,12 @@ async def collect_sdk_response(
             if not blocks:
                 continue
             # One SDK payload is attached to the UserMessage, not to each block.
-            if len(blocks) != 1 or message.parent_tool_use_id is not None:
-                raise ClaudeRuntimeError(ProviderErrorCode.WEB_SEARCH_FAILED)
+            if (
+                not job.options.web_search
+                or len(blocks) != 1
+                or message.parent_tool_use_id is not None
+            ):
+                raise _tool_failure(job, ClaudeDiagnostic.UNEXPECTED_TOOL_RESULT)
             block = blocks[0]
             call = (
                 calls.get(block.tool_use_id)
@@ -304,21 +325,27 @@ async def collect_sdk_response(
                 else None
             )
             if call is None or call.status != "pending":
-                raise ClaudeRuntimeError(ProviderErrorCode.WEB_SEARCH_FAILED)
+                raise _tool_failure(job, ClaudeDiagnostic.UNEXPECTED_TOOL_RESULT)
             event, extracted = parse_web_tool_result(
                 call, block, message.tool_use_result
             )
             calls[block.tool_use_id] = event
             sources.extend(extracted)
+            if block.is_error is True:
+                web_diagnostic = ClaudeDiagnostic.WEB_TOOL_REPORTED_ERROR
             if len(sources) > MAX_WEB_ENTRIES:
-                raise ClaudeRuntimeError(ProviderErrorCode.WEB_SEARCH_FAILED)
+                raise _tool_failure(job, ClaudeDiagnostic.WEB_EVIDENCE_INCOMPLETE)
 
         elif isinstance(message, ResultMessage):
             result = message
 
     if result is None or (session_id is not None and result.session_id != session_id):
-        raise ClaudeRuntimeError(ProviderErrorCode.INCOMPLETE_RESPONSE)
+        raise ClaudeRuntimeError(ProviderErrorCode.INCOMPLETE_RESPONSE, web_diagnostic)
 
+    permission_diagnostic = (
+        ClaudeDiagnostic.TOOL_PERMISSION_DENIED if result.permission_denials else None
+    )
+    terminal_diagnostic = permission_diagnostic or web_diagnostic
     if (
         result.is_error is not False
         or result.subtype != "success"
@@ -329,7 +356,8 @@ async def collect_sdk_response(
                 result.api_error_status,
                 subtype=result.subtype,
                 terminal=result.terminal_reason,
-            )
+            ),
+            terminal_diagnostic,
         )
 
     if (
@@ -343,14 +371,16 @@ async def collect_sdk_response(
         or result.errors
         or (result.origin is not None and result.origin.get("kind") != "human")
     ):
-        raise ClaudeRuntimeError(ProviderErrorCode.INCOMPLETE_RESPONSE)
-    if result.permission_denials:
-        raise ClaudeRuntimeError(ProviderErrorCode.WEB_SEARCH_FAILED)
+        raise ClaudeRuntimeError(
+            ProviderErrorCode.INCOMPLETE_RESPONSE, terminal_diagnostic
+        )
+    if permission_diagnostic is not None:
+        raise _tool_failure(job, permission_diagnostic)
 
     answer = result.result or ("" if job.options.web_search else "\n".join(texts))
 
     if not isinstance(answer, str) or not answer.strip() or not models:
-        raise ClaudeRuntimeError(ProviderErrorCode.INCOMPLETE_RESPONSE)
+        raise ClaudeRuntimeError(ProviderErrorCode.INCOMPLETE_RESPONSE, web_diagnostic)
     if len(models) != 1:
         raise ClaudeRuntimeError(ProviderErrorCode.MODEL_MISMATCH)
 
@@ -373,6 +403,7 @@ async def collect_sdk_response(
         reported_effort=reported_effort,
         result=result,
         evidence=evidence,
+        web_diagnostic=web_diagnostic,
     )
 
 
@@ -389,11 +420,14 @@ def _validate_init(
         not isinstance(tools, list)
         or not all(isinstance(tool, str) for tool in tools)
         or sorted(tools) != (sorted(WEB_TOOLS) if job.options.web_search else [])
-        or data.get("mcp_servers") != []
+    ):
+        raise _tool_failure(job, ClaudeDiagnostic.UNEXPECTED_SESSION_TOOLS)
+    if (
+        data.get("mcp_servers") != []
         or data.get("skills") != []
         or data.get("plugins", []) != []
     ):
-        raise ClaudeRuntimeError(ProviderErrorCode.WEB_SEARCH_FAILED)
+        raise _tool_failure(job, ClaudeDiagnostic.SESSION_ISOLATION_MISMATCH)
     if work_dir is not None:
         cwd = data.get("cwd")
         if (
@@ -401,7 +435,10 @@ def _validate_init(
             or cwd != str(work_dir)
             or data.get("permissionMode") != "dontAsk"
         ):
-            raise ClaudeRuntimeError(ProviderErrorCode.INCOMPLETE_RESPONSE)
+            raise ClaudeRuntimeError(
+                ProviderErrorCode.INCOMPLETE_RESPONSE,
+                ClaudeDiagnostic.SESSION_ISOLATION_MISMATCH,
+            )
     session_id = data.get("session_id")
     if not isinstance(session_id, str) or not session_id.strip():
         raise ClaudeRuntimeError(ProviderErrorCode.INCOMPLETE_RESPONSE)
@@ -483,7 +520,10 @@ def extract_search_sources(payload: dict[str, object]) -> list[WebSource]:
                     )
                 )
                 if len(sources) > MAX_WEB_ENTRIES:
-                    raise ClaudeRuntimeError(ProviderErrorCode.WEB_SEARCH_FAILED)
+                    raise ClaudeRuntimeError(
+                        ProviderErrorCode.WEB_SEARCH_FAILED,
+                        ClaudeDiagnostic.WEB_EVIDENCE_INCOMPLETE,
+                    )
 
     return sources
 
@@ -631,31 +671,44 @@ async def execute_sdk_job(
     work_dir: Path,
     *,
     usage_credits_disabled: bool = False,
-) -> ProviderResult:
+) -> ClaudeRuntimeReply:
     started = perf_counter()
     if usage_credits_disabled is not True:
-        return failure_result(job, ProviderErrorCode.BILLING_BLOCKED, started)
+        return ClaudeRuntimeReply(
+            result=failure_result(job, ProviderErrorCode.BILLING_BLOCKED, started)
+        )
+    diagnostic = None
     try:
         await verify_subscription(cli_path, work_dir)
         options = build_sdk_options(job, cli_path, work_dir)
         async with aclosing(_stream_sdk_messages(job, options)) as messages:
             response = await collect_sdk_response(job, messages, work_dir=work_dir)
-        return build_provider_result(job, response, perf_counter() - started)
+        result = build_provider_result(job, response, perf_counter() - started)
+        if result.error_code == ProviderErrorCode.WEB_SEARCH_FAILED:
+            diagnostic = (
+                response.web_diagnostic or ClaudeDiagnostic.WEB_EVIDENCE_INCOMPLETE
+            )
+        return ClaudeRuntimeReply(result=result, diagnostic=diagnostic)
     except ClaudeRuntimeError as error:
-        code = error.code
+        code, diagnostic = error.code, error.diagnostic
     except ResultError as error:
         code = _sdk_error(
             error.api_error_status,
             subtype=error.subtype,
             terminal=error.terminal_reason,
         )
+        denials = error.data.get("permission_denials")
+        if isinstance(denials, list) and denials:
+            diagnostic = ClaudeDiagnostic.TOOL_PERMISSION_DENIED
     except (CLIJSONDecodeError, ValidationError, UnicodeError):
         code = ProviderErrorCode.INCOMPLETE_RESPONSE
     except TimeoutError:
         code = ProviderErrorCode.TIMEOUT
     except (ClaudeSDKError, OSError):
         code = ProviderErrorCode.MODEL_CALL_FAILED
-    return failure_result(job, code, started)
+    return ClaudeRuntimeReply(
+        result=failure_result(job, code, started), diagnostic=diagnostic
+    )
 
 
 async def main() -> int:
@@ -679,19 +732,24 @@ async def main() -> int:
 
     started = perf_counter()
     if sys.argv[1:] != ["--usage-credits-disabled"]:
-        result = failure_result(job, ProviderErrorCode.BILLING_BLOCKED, started)
+        reply = ClaudeRuntimeReply(
+            result=failure_result(job, ProviderErrorCode.BILLING_BLOCKED, started)
+        )
     else:
         try:
-            result = await execute_sdk_job(
+            reply = await execute_sdk_job(
                 job, find_bundled_cli(), Path.cwd(), usage_credits_disabled=True
             )
         except ClaudeRuntimeError as error:
-            result = failure_result(job, error.code, started)
-    encoded = result.model_dump_json().encode("utf-8")
-    if len(encoded) > MAX_RESULT_BYTES:
-        result = failure_result(job, ProviderErrorCode.INCOMPLETE_RESPONSE, started)
-        encoded = result.model_dump_json().encode("utf-8")
-    sys.stdout.buffer.write(encoded)
+            reply = ClaudeRuntimeReply(
+                result=failure_result(job, error.code, started),
+                diagnostic=error.diagnostic,
+            )
+    if len(reply.result.model_dump_json().encode("utf-8")) > MAX_RESULT_BYTES:
+        reply = ClaudeRuntimeReply(
+            result=failure_result(job, ProviderErrorCode.INCOMPLETE_RESPONSE, started)
+        )
+    sys.stdout.buffer.write(reply.model_dump_json().encode("utf-8"))
     sys.stdout.buffer.flush()
     return 0
 

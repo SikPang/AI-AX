@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import signal
 import sys
@@ -12,7 +13,11 @@ from app.application.orchestrator import Orchestrator
 from app.domain.enums import Provider, ProviderErrorCode
 from app.domain.models import ProviderOptions, ProviderResult, VerifiedJobInput
 from app.providers import claude
-from app.providers.claude import MAX_RESULT_BYTES, ClaudeProvider
+from app.providers.claude import (
+    MAX_RUNTIME_REPLY_BYTES,
+    ClaudeProvider,
+    ClaudeRuntimeReply,
+)
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 
@@ -106,7 +111,9 @@ async def test_provider_uses_isolated_runtime_and_preserves_question(
     monkeypatch.setenv("PYTHONPATH", str(tmp_path / "untrusted"))
     profile = tmp_path / "claude"
     process = FakeProcess()
-    process.stdout.feed_data(success(job).model_dump_json().encode())
+    process.stdout.feed_data(
+        ClaudeRuntimeReply(result=success(job)).model_dump_json().encode()
+    )
     process.exit()
     _, launches, signals = arrange_process(monkeypatch, process)
 
@@ -142,12 +149,16 @@ async def test_billing_confirmation_is_required_before_spawn(
         (b"{}", 0, ProviderErrorCode.INCOMPLETE_RESPONSE),
         (b"{}{}", 0, ProviderErrorCode.INCOMPLETE_RESPONSE),
         (b"\xff", 0, ProviderErrorCode.INCOMPLETE_RESPONSE),
-        (b" " * (MAX_RESULT_BYTES + 1), 0, ProviderErrorCode.INCOMPLETE_RESPONSE),
+        (
+            b" " * (MAX_RUNTIME_REPLY_BYTES + 1),
+            0,
+            ProviderErrorCode.INCOMPLETE_RESPONSE,
+        ),
         (b"private stderr or output", 3, ProviderErrorCode.MODEL_CALL_FAILED),
     ],
 )
 async def test_bad_runtime_output_is_a_structured_failure(
-    monkeypatch, tmp_path, job, output, returncode, code
+    monkeypatch, tmp_path, job, output, returncode, code, caplog
 ):
     process = FakeProcess()
     process.stdout.feed_data(output)
@@ -159,11 +170,12 @@ async def test_bad_runtime_output_is_a_structured_failure(
     assert result.error_code == code
     assert result.answer is None
     assert signals == [(process.pid, signal.SIGKILL)]
+    assert "private" not in caplog.text
 
 
 async def test_stdout_limit_terminates_a_process_before_eof(monkeypatch, tmp_path, job):
     process = FakeProcess()
-    process.stdout.feed_data(b"a" * (MAX_RESULT_BYTES + 1))
+    process.stdout.feed_data(b"a" * (MAX_RUNTIME_REPLY_BYTES + 1))
     signal_sent = asyncio.Event()
     arrange_process(monkeypatch, process)
 
@@ -178,10 +190,35 @@ async def test_stdout_limit_terminates_a_process_before_eof(monkeypatch, tmp_pat
     assert result.error_code == ProviderErrorCode.INCOMPLETE_RESPONSE
 
 
+async def test_unlisted_runtime_diagnostic_is_never_logged(
+    monkeypatch, tmp_path, job, caplog
+):
+    process = FakeProcess()
+    reply = {
+        "result": success(job).model_dump(mode="json"),
+        "diagnostic": "private-line\nforged log",
+    }
+    process.stdout.feed_data(json.dumps(reply).encode())
+    process.exit()
+    arrange_process(monkeypatch, process)
+
+    result = await ClaudeProvider(tmp_path, usage_credits_disabled=True).execute(job)
+
+    assert result.error_code == ProviderErrorCode.INCOMPLETE_RESPONSE
+    assert f"Claude runtime reply invalid job_id={job.job_id}" in caplog.text
+    assert "private-line" not in caplog.text
+    assert "forged log" not in caplog.text
+
+
 async def test_exact_stdout_limit_is_accepted(monkeypatch, tmp_path, job):
     result = success(job)
     process = FakeProcess()
-    process.stdout.feed_data(result.model_dump_json().encode().ljust(MAX_RESULT_BYTES))
+    process.stdout.feed_data(
+        ClaudeRuntimeReply(result=result)
+        .model_dump_json()
+        .encode()
+        .ljust(MAX_RUNTIME_REPLY_BYTES)
+    )
     process.exit()
     arrange_process(monkeypatch, process)
     assert (
@@ -288,6 +325,62 @@ async def test_runtime_entrypoint_round_trip_without_a_valid_profile(tmp_path, j
         tmp_path / "missing-profile", usage_credits_disabled=True
     ).execute(job)
     assert result.error_code == ProviderErrorCode.AUTHENTICATION_FAILED
+
+
+async def test_runtime_relays_only_safe_diagnostic_to_worker(
+    monkeypatch, tmp_path, job, caplog
+):
+    script = """
+import asyncio
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv.pop(1))
+from claude_agent_sdk import AssistantMessage, SystemMessage, ToolUseBlock
+from app.providers import claude_runtime as runtime
+
+async def mock_auth(*args):
+    pass
+
+async def mock_messages(job, options):
+    yield SystemMessage('init', {
+        'apiKeySource': 'none', 'session_id': 'private-session', 'tools': [],
+        'mcp_servers': [], 'skills': [], 'plugins': [], 'cwd': options.cwd,
+        'permissionMode': 'dontAsk',
+    })
+    yield AssistantMessage([
+        ToolUseBlock('private-id', 'private-tool', {'payload': 'private-data'}),
+    ], job.options.model)
+
+runtime.verify_subscription = mock_auth
+runtime._stream_sdk_messages = mock_messages
+runtime.find_bundled_cli = lambda: Path('synthetic-cli')
+sys.exit(asyncio.run(runtime.main()))
+"""
+    monkeypatch.setattr(
+        claude,
+        "_RUNTIME_COMMAND",
+        (
+            sys.executable,
+            "-I",
+            "-c",
+            script,
+            str(Path(claude.__file__).resolve().parents[2]),
+        ),
+    )
+
+    result = await ClaudeProvider(tmp_path, usage_credits_disabled=True).execute(job)
+
+    assert result.error_code == ProviderErrorCode.MODEL_CALL_FAILED
+    assert result.answer is None
+    assert "diagnostic" not in result.model_dump()
+    assert (
+        f"job_id={job.job_id} outcome=model_call_failed web_search=False reason=unexpected_tool_use"
+        in caplog.text
+    )
+    assert "private-" not in caplog.text
+    assert job.question not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
 
 
 async def test_authentication_check_reaps_runtime_on_cancel(monkeypatch, tmp_path):

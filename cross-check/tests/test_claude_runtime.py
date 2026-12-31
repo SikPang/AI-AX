@@ -29,7 +29,13 @@ from app.auth.claude import default_claude_config_dir, validate_claude_profile
 from app.domain.enums import Provider, ProviderErrorCode, ReasoningEffort
 from app.domain.models import ProviderOptions, ProviderResult, VerifiedJobInput
 from app.providers import claude_runtime as runtime
-from app.providers.claude import MAX_JOB_BYTES, MAX_RESULT_BYTES, build_claude_env
+from app.providers.claude import (
+    MAX_JOB_BYTES,
+    MAX_RESULT_BYTES,
+    ClaudeDiagnostic,
+    ClaudeRuntimeReply,
+    build_claude_env,
+)
 
 MODEL = "claude-sonnet-5-5"
 SESSION = "synthetic-session"
@@ -196,7 +202,7 @@ async def test_auth_rejects_unverified_subscription_before_sdk(
         job, cli, work_dir, usage_credits_disabled=True
     )
 
-    assert result.error_code == ProviderErrorCode.AUTHENTICATION_FAILED
+    assert result.result.error_code == ProviderErrorCode.AUTHENTICATION_FAILED
     [(args, kwargs)] = calls
     assert args == (str(cli), "auth", "status")
     assert kwargs["cwd"] == work_dir
@@ -243,7 +249,7 @@ async def test_dirty_runtime_never_spawns_auth_or_sdk(
         job, tmp_path / "bundled-cli", tmp_path, usage_credits_disabled=True
     )
 
-    assert result.error_code == ProviderErrorCode.AUTHENTICATION_FAILED
+    assert result.result.error_code == ProviderErrorCode.AUTHENTICATION_FAILED
     assert not calls
 
 
@@ -251,7 +257,7 @@ async def test_sdk_job_requires_billing_confirmation(monkeypatch, tmp_path, job)
     calls = install_auth_process(monkeypatch)
     forbid_sdk(monkeypatch)
     result = await runtime.execute_sdk_job(job, tmp_path / "bundled-cli", tmp_path)
-    assert result.error_code == ProviderErrorCode.BILLING_BLOCKED
+    assert result.result.error_code == ProviderErrorCode.BILLING_BLOCKED
     assert not calls
 
 
@@ -327,7 +333,7 @@ async def test_sdk_catalog_is_checked_before_the_question(
     result = await runtime.execute_sdk_job(
         job, tmp_path / "bundled-cli", tmp_path, usage_credits_disabled=True
     )
-    assert result.error_code == expected
+    assert result.result.error_code == expected
     delivered = [job.question, "stream closed"] if expected is None else []
     assert lifecycle == ["sdk constructed", "catalog", *delivered, "sdk closed"]
 
@@ -353,13 +359,13 @@ async def test_sdk_catalog_is_checked_before_the_question(
             ProviderErrorCode.AUTHENTICATION_FAILED,
         ),
         ([init(fast_mode_state="on")], ProviderErrorCode.BILLING_BLOCKED),
-        ([init(tools=["Bash"])], ProviderErrorCode.WEB_SEARCH_FAILED),
+        ([init(tools=["Bash"])], ProviderErrorCode.MODEL_CALL_FAILED),
         (
             [init(mcp_servers=[{"name": "external"}])],
-            ProviderErrorCode.WEB_SEARCH_FAILED,
+            ProviderErrorCode.MODEL_CALL_FAILED,
         ),
-        ([init(skills=["unexpected"])], ProviderErrorCode.WEB_SEARCH_FAILED),
-        ([init(plugins=[{"name": "unexpected"}])], ProviderErrorCode.WEB_SEARCH_FAILED),
+        ([init(skills=["unexpected"])], ProviderErrorCode.MODEL_CALL_FAILED),
+        ([init(plugins=[{"name": "unexpected"}])], ProviderErrorCode.MODEL_CALL_FAILED),
         (
             [init(effort="high", effortLevel="low")],
             ProviderErrorCode.REASONING_EFFORT_MISMATCH,
@@ -438,30 +444,43 @@ async def test_invalid_sdk_lifecycle_is_rejected(job, messages, expected):
 
 
 @pytest.mark.parametrize(
-    ("exception", "expected"),
+    ("exception", "expected", "diagnostic"),
     [
         (
             ResultError("private", {"api_error_status": 403}),
             ProviderErrorCode.AUTHENTICATION_FAILED,
+            None,
         ),
         (
             ResultError("private", {"api_error_status": 402}),
             ProviderErrorCode.BILLING_BLOCKED,
+            None,
         ),
         (
             ResultError("private", {"api_error_status": 429}),
             ProviderErrorCode.USAGE_LIMIT,
+            None,
+        ),
+        (
+            ResultError("private", {"permission_denials": [{"tool_name": "private"}]}),
+            ProviderErrorCode.MODEL_CALL_FAILED,
+            ClaudeDiagnostic.TOOL_PERMISSION_DENIED,
         ),
         (
             CLIJSONDecodeError("private", ValueError()),
             ProviderErrorCode.INCOMPLETE_RESPONSE,
+            None,
         ),
-        (ProcessError("private", exit_code=1), ProviderErrorCode.MODEL_CALL_FAILED),
-        (TimeoutError(), ProviderErrorCode.TIMEOUT),
+        (
+            ProcessError("private", exit_code=1),
+            ProviderErrorCode.MODEL_CALL_FAILED,
+            None,
+        ),
+        (TimeoutError(), ProviderErrorCode.TIMEOUT, None),
     ],
 )
 async def test_sdk_exceptions_preserve_only_structured_error(
-    monkeypatch, tmp_path, job, isolated_profile, exception, expected
+    monkeypatch, tmp_path, job, isolated_profile, exception, expected, diagnostic
 ):
     install_auth_process(monkeypatch)
 
@@ -472,7 +491,8 @@ async def test_sdk_exceptions_preserve_only_structured_error(
     result = await runtime.execute_sdk_job(
         job, tmp_path / "bundled-cli", tmp_path, usage_credits_disabled=True
     )
-    assert result.error_code == expected
+    assert result.result.error_code == expected
+    assert result.diagnostic == diagnostic
     assert "private" not in result.model_dump_json()
 
 
@@ -578,12 +598,116 @@ async def test_unexpected_tool_events_are_rejected(job, messages):
     assert error.value.code == ProviderErrorCode.WEB_SEARCH_FAILED
 
 
-async def test_web_disabled_rejects_any_tool_use(job):
-    with pytest.raises(runtime.ClaudeRuntimeError) as error:
-        await runtime.collect_sdk_response(
-            job, stream(init(), *search_pair(), complete())
-        )
-    assert error.value.code == ProviderErrorCode.WEB_SEARCH_FAILED
+@pytest.mark.parametrize(
+    ("web", "messages", "outcome", "reason"),
+    [
+        (
+            False,
+            [init(tools=["private-tool"])],
+            "model_call_failed",
+            "unexpected_session_tools",
+        ),
+        (
+            False,
+            [init(plugins=[{"name": "private-plugin"}])],
+            "model_call_failed",
+            "session_isolation_mismatch",
+        ),
+        (False, [init(), search_pair()[0]], "model_call_failed", "unexpected_tool_use"),
+        (
+            False,
+            [init(), search_pair()[1]],
+            "model_call_failed",
+            "unexpected_tool_result",
+        ),
+        (
+            False,
+            [
+                init(),
+                AssistantMessage(
+                    [ServerToolUseBlock("private-id", "private-tool", {})], MODEL
+                ),
+            ],
+            "model_call_failed",
+            "unexpected_server_tool",
+        ),
+        (
+            False,
+            [init(), complete(permission_denials=[{"tool_name": "private-tool"}])],
+            "model_call_failed",
+            "tool_permission_denied",
+        ),
+        (
+            False,
+            [
+                init(),
+                complete(
+                    api_error_status=403,
+                    is_error=True,
+                    permission_denials=[{"tool_name": "private-tool"}],
+                ),
+            ],
+            "authentication_failed",
+            "tool_permission_denied",
+        ),
+        (
+            True,
+            [
+                init(web=True),
+                search_pair()[0],
+                UserMessage(
+                    [
+                        ToolResultBlock(
+                            "search", content="private-tool-error", is_error=True
+                        )
+                    ]
+                ),
+                complete(),
+            ],
+            "web_search_failed",
+            "web_tool_reported_error",
+        ),
+        (
+            True,
+            [init(web=True), search_pair()[0], complete()],
+            "web_search_failed",
+            "web_evidence_incomplete",
+        ),
+        (
+            True,
+            [
+                init(web=True),
+                search_pair()[0],
+                UserMessage([ToolResultBlock("search", is_error=True)]),
+                complete(result=None),
+            ],
+            "incomplete_response",
+            "web_tool_reported_error",
+        ),
+    ],
+)
+async def test_sdk_job_distinguishes_tool_failures(
+    monkeypatch, tmp_path, job, isolated_profile, web, messages, outcome, reason
+):
+    install_auth_process(monkeypatch)
+
+    async def sdk_messages(job, options):
+        for message in messages:
+            if isinstance(message, SystemMessage):
+                message = replace(message, data={**message.data, "cwd": str(tmp_path)})
+            yield message
+
+    monkeypatch.setattr(runtime, "_stream_sdk_messages", sdk_messages)
+    reply = await runtime.execute_sdk_job(
+        web_job(job) if web else job,
+        tmp_path / "bundled-cli",
+        tmp_path,
+        usage_credits_disabled=True,
+    )
+    assert reply.result.error_code == ProviderErrorCode(outcome)
+    assert reply.result.answer is None
+    assert reply.diagnostic == ClaudeDiagnostic(reason)
+    assert "private-" not in reply.model_dump_json()
 
 
 async def test_web_cannot_fall_back_to_intermediate_text(job):
@@ -636,12 +760,14 @@ async def test_runtime_serializes_single_bounded_result(monkeypatch, job, confir
     async def execute(received, cli, directory, *, usage_credits_disabled):
         assert usage_credits_disabled is True
         calls.append((received, cli, directory))
-        return ProviderResult(
-            outcome="b_complete",
-            answer="x" * MAX_RESULT_BYTES,
-            requested_model=MODEL,
-            requested_effort=job.options.reasoning_effort,
-            duration_seconds=0.2,
+        return ClaudeRuntimeReply(
+            result=ProviderResult(
+                outcome="b_complete",
+                answer="x" * MAX_RESULT_BYTES,
+                requested_model=MODEL,
+                requested_effort=job.options.reasoning_effort,
+                duration_seconds=0.2,
+            )
         )
 
     monkeypatch.setattr(runtime, "execute_sdk_job", execute)
@@ -656,7 +782,7 @@ async def test_runtime_serializes_single_bounded_result(monkeypatch, job, confir
         ["runtime", "--usage-credits-disabled"] if confirmed else ["runtime"],
     )
     assert await runtime.main() == 0
-    result = ProviderResult.model_validate_json(stdout.getvalue())
+    result = ClaudeRuntimeReply.model_validate_json(stdout.getvalue()).result
     if confirmed:
         assert calls == [(job, Path("synthetic"), Path.cwd())]
         assert result.error_code == ProviderErrorCode.INCOMPLETE_RESPONSE

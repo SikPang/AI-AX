@@ -1,13 +1,17 @@
 import asyncio
 import json
+import logging
 import os
 import signal
 import sys
 import tempfile
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
+from enum import StrEnum
 from pathlib import Path
 from time import perf_counter
+
+from pydantic import BaseModel, ConfigDict
 
 from app.auth.claude import default_claude_config_dir
 from app.domain.enums import Provider, ProviderErrorCode
@@ -28,6 +32,10 @@ _BASE_ENV = (
 )
 MAX_JOB_BYTES = 64 * 1024
 MAX_RESULT_BYTES = 1024 * 1024
+# Allow the fixed result envelope and diagnostic without reducing the result limit.
+MAX_RUNTIME_REPLY_BYTES = MAX_RESULT_BYTES + 128
+
+logger = logging.getLogger(__name__)
 
 # Import the trusted package from an isolated Python process with an empty cwd.
 _RUNTIME_COMMAND = (
@@ -40,6 +48,26 @@ _RUNTIME_COMMAND = (
     ),
     str(Path(__file__).resolve().parents[2]),
 )
+
+
+class ClaudeDiagnostic(StrEnum):
+    UNEXPECTED_SESSION_TOOLS = "unexpected_session_tools"
+    SESSION_ISOLATION_MISMATCH = "session_isolation_mismatch"
+    UNEXPECTED_TOOL_USE = "unexpected_tool_use"
+    UNEXPECTED_TOOL_RESULT = "unexpected_tool_result"
+    UNEXPECTED_SERVER_TOOL = "unexpected_server_tool"
+    INVALID_TOOL_USE = "invalid_tool_use"
+    BLOCKED_WEB_TARGET = "blocked_web_target"
+    TOOL_PERMISSION_DENIED = "tool_permission_denied"
+    WEB_TOOL_REPORTED_ERROR = "web_tool_reported_error"
+    WEB_EVIDENCE_INCOMPLETE = "web_evidence_incomplete"
+
+
+class ClaudeRuntimeReply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    result: ProviderResult
+    diagnostic: ClaudeDiagnostic | None = None
 
 
 class ClaudeProvider:
@@ -72,6 +100,7 @@ class ClaudeProvider:
         except TimeoutError:
             return failure_result(job, ProviderErrorCode.TIMEOUT, started)
         except (ValueError, RecursionError):
+            logger.warning("Claude runtime reply invalid job_id=%s", job.job_id)
             return failure_result(job, ProviderErrorCode.INCOMPLETE_RESPONSE, started)
         except OSError:
             return failure_result(job, ProviderErrorCode.MODEL_CALL_FAILED, started)
@@ -84,10 +113,19 @@ class ClaudeProvider:
             "--usage-credits-disabled",
             work_dir,
             started + job.timeout_seconds,
-            limit=MAX_RESULT_BYTES,
+            limit=MAX_RUNTIME_REPLY_BYTES,
             payload=payload,
         ) as stdout:
-            return ProviderResult.model_validate(load_json(stdout))
+            reply = ClaudeRuntimeReply.model_validate(load_json(stdout))
+        if reply.diagnostic is not None and reply.result.error_code is not None:
+            logger.warning(
+                "Claude response job_id=%s outcome=%s web_search=%s reason=%s",
+                job.job_id,
+                reply.result.error_code,
+                job.options.web_search,
+                reply.diagnostic,
+            )
+        return reply.result
 
     @asynccontextmanager
     async def _runtime(

@@ -54,7 +54,7 @@ flowchart TD
 | 비공개 운영 연결 | 새 Site·D1 배포, Chat 소유자와 등록 CLI·Worker의 소유 범위 연결 | 소유자 인증, 등록, 작업 수령·저장·재조회 확인 |
 | 정식 GPT 운영 검증 | 수정된 GPTProvider로 구독 OAuth 요청 1회, 일반 Chat·운영 D1·Worker 기록 대조 | `b_complete`, A·B 답변 일치, 추가 추론 없이 같은 결과 재조회 확인 |
 | 정식 Claude 운영 검증 | 개인 구독 세션 1회, 일반 Chat·운영 D1·Worker 기록 대조 | `web_search_failed` 저장·재조회 확인, B 답변 미확인 |
-| 다음 | Claude 오류 원인 분석 및 별도 승인 후 정상 답변 확인, Sites 예약 정리 검증 | 검증 대기 |
+| 다음 | 별도 승인 후 수정된 ClaudeProvider의 정상 답변 확인, Sites 예약 정리 검증 | 검증 대기 |
 
 ### 현재 구현된 기능
 
@@ -81,6 +81,7 @@ flowchart TD
 | 정식 GPT 첫 운영 실행 (2026-12-31) | GPT-6.1 Sol, `low`, 웹 검색 꺼짐으로 1회 호출. HTTP 200 수신 후 `incomplete_response`를 저장했고, 재조회에서 같은 Job ID와 Execution ID를 반환. 첫 실행에서 B 답변을 확인하지 못함 |
 | 정식 GPT 수정 후 재검증 (2026-12-31) | 같은 질문·옵션을 새로 등록해 GPT 1회 호출. 일반 Chat에서 A의 독립 답변과 B의 정상 답변이 모두 63으로 일치했고, A가 교차 검증 완료를 확인. 두 MCP 호출과 운영 D1·Worker에서 동일 Job ID·Execution ID 및 `b_complete` 확인 |
 | 정식 Claude 첫 운영 실행 (2026-12-31) | Claude Sonnet 5.5, `low`, 웹 검색 꺼짐으로 개인 구독 SDK 세션 1회 실행. 운영 D1과 Worker, 일반 Chat 도구에서 동일 Job ID·Execution ID 및 `web_search_failed` 확인. B 답변 미확인 |
+| 정식 Claude 오류 분류 수정 | 모의 SDK 이벤트 및 하위 프로세스 테스트로 웹 비활성 작업의 도구 위반·권한 거부와 웹 도구 자체 오류를 구분하는 진단 확인. 수정 후 운영 재검증 대기 |
 | Sites 예약 정리 | 운영 미검증 |
 | 정량 품질 비교 | 사전 등록 12문항, 실측 미실행 |
 
@@ -98,7 +99,11 @@ Worker의 `GPT response` 경고는 Job ID, 분류된 실패 사유, HTTP 상태,
 
 계정의 추가 사용량이 꺼져 있음을 확인하고 개인 구독으로 실행했어요. Worker 기록에서 Claude Provider 실행 한 건과 SDK 질의 한 건을 확인했어요. SDK 내부 HTTP 전송 횟수는 계측하지 않았어요. 등록의 `web_search`는 `false`였고, 일반 Chat에서 A는 60을 답했지만 B 답변 없이 `web_search_failed`가 저장됐어요. 재조회는 동일한 Job과 실행의 실패 결과를 반환했고, Worker는 후속 실행 없이 종료됐어요.
 
-현재 Claude Provider의 `web_search_failed`는 도구 블록 검증 실패나 권한 거부에도 쓰여요. 운영 기록에는 해당 분기가 남아 있지 않아 실제 웹 검색 여부와 구체적인 실패 지점은 확인할 수 없어요.
+첫 실행에 사용한 ClaudeProvider는 예상 밖의 도구 이벤트, 권한 거부, 웹 도구 자체 실패에 같은 `web_search_failed`를 사용했어요. 당시 기록에는 세부 분기가 없어 실제 웹 검색 여부와 정확한 실패 지점을 확정할 수 없어요.
+
+PoC와 정식 Provider 모두 웹 검색을 끄면 빈 도구 목록, 전체 도구 차단, `dontAsk`를 적용해요. PoC는 예상 밖의 도구 호출을 거부하고, 정식 Provider는 이에 더해 도구 결과 이벤트, 권한 거부, 세션 초기화와 작업 디렉터리도 검증해요. 모의 SDK 이벤트로 웹 비활성 작업의 도구 위반과 권한 거부가 이전에는 `web_search_failed`가 되는 것을 재현했어요. 수정 후에는 이런 차단을 `model_call_failed`로 처리하고, 웹을 허용한 작업의 웹 도구 실패에는 `web_search_failed`를 유지해요. [Claude Agent SDK Python 레퍼런스](https://code.claude.com/docs/en/agent-sdk/python)
+
+하위 프로세스는 정해진 진단 코드만 결과와 함께 전달해요. Worker의 `Claude response` 경고는 Job ID, 결과 상태, 웹 검색 설정, 진단 코드를 기록해요. 예상 밖의 도구 이벤트, 권한 거부, 웹 도구가 보고한 오류, 웹 근거 미충족을 구분할 수 있어요. 인증정보, 질문·답변, 도구 인수와 SDK 원본 메시지는 로그에서 제외해요.
 
 Day 7 검토 기록은 [Day 7 코드 리뷰](docs/learning/week2-day7.md)에 있어요.
 
