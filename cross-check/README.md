@@ -10,7 +10,7 @@ Mac에서 Worker를 실행해 두고, 일반 ChatGPT에서 `@CrossCheck`를 선�
 2. A가 독립적으로 답변을 작성하는 동안, Mac Worker가 B에 질문 원문과 실행 설정을 전달해요. A의 답변은 B에게 공유하지 않아요.
 3. A는 최초 답변을 `crosscheck`로 제출한 뒤 같은 작업의 결과를 받아 비교해요. 저장된 결과는 `get_crosscheck_result`로 추가 추론 없이 다시 조회할 수 있어요.
 
-> 운영 배포 뒤 일반 Chat에서 Claude 교차 검증 한 건의 최종 답변을 확인했어요. GPT와 웹 검색은 아직 운영에서 확인하지 않았어요. [검증 기록](docs/evaluation/VERIFICATION.md)
+> 운영 배포 뒤 일반 Chat에서 Claude 교차 검증 한 건의 최종 답변을 확인했어요. `python.org` 문서를 조회하는 웹 검색 한 건도 확인했고, GPT와 일반 주제의 웹 검색은 아직 확인하지 않았어요. [검증 기록](docs/evaluation/VERIFICATION.md)
 
 ## 구성
 
