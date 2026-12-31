@@ -76,7 +76,7 @@ def _callback_query(header: bytes, host: str) -> str | None:
 
 # 콜백 URL과 토큰 값이 노출되지 않는 고정 브라우저 응답.
 def _write_response(writer: asyncio.StreamWriter, status: str) -> None:
-    body = b"You can close this page and return to CrossCheck AI."
+    body = b"You can close this page and return to CrossCheck."
     writer.write(
         f"HTTP/1.1 {status}\r\n"
         f"Content-Length: {len(body)}\r\n"

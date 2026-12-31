@@ -9,7 +9,7 @@
 
 ## 1. 일정 및 실제 진행
 
-주 5일 개발, 전체 4주 계획을 유지한다. Day는 개발 단계이며 실제 경과 일수와 구분한다. 전반 2주에는 CrossCheck AI MVP, 후반 2주에는 AX·데이터 처리 및 업무 자동화 확장과 포트폴리오 완성을 목표로 한다.
+주 5일 개발, 전체 4주 계획을 유지한다. Day는 개발 단계이며 실제 경과 일수와 구분한다. 전반 2주에는 CrossCheck MVP, 후반 2주에는 AX·데이터 처리 및 업무 자동화 확장과 포트폴리오 완성을 목표로 한다.
 
 | 일정 | 실제 구현·검증 내용 | 상태 |
 | --- | --- | --- |
@@ -67,7 +67,7 @@ flowchart TD
 
 ## 4. Day 2: 개발 환경 및 지침
 
-Python 3.12, uv, Pydantic, pytest, pytest-asyncio, Ruff, FastAPI 기반을 확정했다. 프로젝트 이름 및 FastAPI 제목을 CrossCheck AI로 정리했다. 기존 잠금 패키지 버전을 유지하면서 필요한 직접 의존성을 등록했다. 루트 AGENTS.md를 추적할 수 있도록 변경하고 개인 override 설정은 계속 제외한다.
+Python 3.12, uv, Pydantic, pytest, pytest-asyncio, Ruff, FastAPI 기반을 확정했다. 프로젝트 이름 및 FastAPI 제목을 CrossCheck로 정리했다. 기존 잠금 패키지 버전을 유지하면서 필요한 직접 의존성을 등록했다. 루트 AGENTS.md를 추적할 수 있도록 변경하고 개인 override 설정은 계속 제외한다.
 
 - 환경 초기화: [a54f77d](https://github.com/SikPang/AX-CrossCheck/commit/a54f77d)
 - 기존 /health 테스트는 200 OK와 JSON 상태를 검증했다.

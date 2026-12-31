@@ -1,8 +1,8 @@
-# CrossCheck AI
+# CrossCheck
 
 실제 일반 ChatGPT의 최초 답변을 독립적인 GPT 또는 Claude 답변과 비교 검증하는 개인용 AI 엔지니어링 포트폴리오예요. 단일 모델의 답변을 그대로 신뢰하는 대신, 별도의 독립 답변과 확인 가능한 근거를 바탕으로 최초 결론을 유지하거나 수정하는 흐름을 목표로 해요.
 
-**현재 우선순위는 일반 Chat에서 CrossCheck AI를 실제로 사용하는 흐름이에요.** 질문 등록 CLI, 비공개 Sites MCP Gateway·D1, Mac Worker를 사용해요. FastAPI 확장, React UI, PostgreSQL 이력 저장은 보류해요.
+**현재 우선순위는 일반 Chat에서 CrossCheck를 실제로 사용하는 흐름이에요.** 질문 등록 CLI, 비공개 Sites MCP Gateway·D1, Mac Worker를 사용해요. FastAPI 확장, React UI, PostgreSQL 이력 저장은 보류해요.
 
 ## 핵심 설계
 

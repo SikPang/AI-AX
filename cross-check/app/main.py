@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-app = FastAPI(title="CrossCheck AI")
+app = FastAPI(title="CrossCheck")
 
 
 @app.get("/health")

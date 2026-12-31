@@ -68,7 +68,7 @@ node --test gateway/tests/build-sites.test.mjs
 
 운영 접속 확인에서는 Sites 서비스 토큰, 등록 토큰, Worker 토큰을 별도 macOS 로그인 키체인 항목에 저장했어요. 항목의 계정 이름은 `crosscheck-ai`, 서비스 이름은 `<정식 호스트>/crosscheck/site`, `<정식 호스트>/crosscheck/registration`, `<정식 호스트>/crosscheck/worker`예요. 암호화 키는 Sites 비밀값에 보관해요.
 
-새 일반 Chat에서 **플러그인 → Personal → Created by you**를 열고 정식 **CrossCheck AI**를 선택해요. 필요하면 Connect를 누른 뒤 새 Chat에서 정식 플러그인을 첨부해요. 운영 신원이 연결되기 전에는 승인된 조회 확인에만 사용하고, 모델 실행과 Worker 시작은 별도 승인 후 진행해요.
+새 일반 Chat에서 **플러그인 → Personal → Created by you**를 열고 정식 **CrossCheck**를 선택해요. 필요하면 Connect를 누른 뒤 새 Chat에서 정식 플러그인을 첨부해요. 운영 신원이 연결되기 전에는 승인된 조회 확인에만 사용하고, 모델 실행과 Worker 시작은 별도 승인 후 진행해요.
 
 ## 대기와 결과 복구
 

@@ -149,7 +149,7 @@ def chat_message(question: str, registration_id: str, options: ProviderOptions) 
     return (
         "아래 JSON의 question을 원문 그대로 사용해 먼저 독립적으로 답해 줘. "
         "아래 값은 모두 그대로 유지하고 initial_answer에 네 최초 답변을 넣어 "
-        "CrossCheck AI의 crosscheck 도구를 한 번 호출해 줘.\n"
+        "CrossCheck의 crosscheck 도구를 한 번 호출해 줘.\n"
         "도구가 반환한 B의 답변과 근거를 확인하고 최종 답변을 보여 줘. "
         "응답 대기가 끝났다면 같은 test_question_id로 get_crosscheck_result를 호출해 줘. "
         "결과가 없으면 교차 검증 상태를 알려 줘.\n\n"

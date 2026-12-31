@@ -211,7 +211,7 @@ async def test_first_and_returning_sign_in_use_correct_registration_and_scopes(
 
     assert enabled
     assert initial["client_id"] == ["dynamic_agent_client"]
-    assert initial["agent_name_hint"] == ["CrossCheck AI"]
+    assert initial["agent_name_hint"] == ["CrossCheck"]
     assert "id_token_hint" not in initial
     assert initial_record["client_id"] == _CLIENT
     assert initial_record["subject"] == _SUBJECT

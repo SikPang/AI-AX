@@ -74,7 +74,7 @@ def _authorization_url(
         "code_challenge": pkce_challenge(verifier),
     }
     if profile.client_id is None:
-        params["agent_name_hint"] = "CrossCheck AI"
+        params["agent_name_hint"] = "CrossCheck"
     else:
         if profile.tokens is not None:
             params["id_token_hint"] = profile.tokens.id_token.get_secret_value()
