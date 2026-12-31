@@ -52,8 +52,8 @@ flowchart TD
 | Day 8 전체 리뷰 | 정식 Gateway·D1·Worker 정합성, 입력 검증, 보존 기한, 응답 유실 복구 | 구현·로컬 E2E 검증 완료 |
 | 운영 준비 | 등록 CLI, Sites 빌드 및 마이그레이션 패키징 | 로컬 검증 완료 |
 | 비공개 운영 연결 | 새 Site·D1 배포, Chat 소유자와 등록 CLI·Worker의 소유 범위 연결 | 소유자 인증, 등록, 작업 수령·저장·재조회 확인 |
-| 정식 GPT 운영 검증 | 구독 OAuth로 GPT 요청 1회, 일반 Chat·운영 D1·Worker 기록 대조 | `incomplete_response` 저장·재조회 확인, B 답변 미확인 |
-| 다음 | 별도 승인 후 GPT 정상 답변과 Claude 운영 실행 확인, Sites 예약 정리 검증 | 검증 대기 |
+| 정식 GPT 운영 검증 | 수정된 GPTProvider로 구독 OAuth 요청 1회, 일반 Chat·운영 D1·Worker 기록 대조 | `b_complete`, A·B 답변 일치, 추가 추론 없이 같은 결과 재조회 확인 |
+| 다음 | 별도 승인 후 Claude 운영 실행 확인, Sites 예약 정리 검증 | 검증 대기 |
 
 ### 현재 구현된 기능
 
@@ -77,18 +77,20 @@ flowchart TD
 | Day 7 로컬 응답 유실 재현 | Python Worker와 PoC 서버 핸들러에서 claim 응답 유실·결과 전송 실패·완료 응답 유실을 재현해 모의 추론 1회와 동일 완료 본문 재전송 확인 |
 | 정식 코드 Day 8 | pytest 505개, Gateway Node 76개, PoC 서버·복구 실험 25개, Ruff lint·format, `git diff --check` 통과. 모의 Provider E2E에서 응답 두 건 유실 후 같은 결과 복구 및 실행 1회 확인 |
 | 정식 Gateway 운영 연결 | Sites 소유자 신원과 등록·Worker의 소유 범위 일치 확인. 운영 D1에서 Job과 실행 결과 저장 및 MCP 재조회 확인 |
-| 정식 GPT 운영 실행 (2026-12-31) | GPT-6.1 Sol, `low`, 웹 검색 꺼짐으로 1회 호출. HTTP 200 수신 후 `incomplete_response`가 저장됐고, 재조회에서 같은 Job ID와 Execution ID를 반환. B 답변과 교차 검증 성공은 미확인 |
-| 정식 GPT SSE 수정 | 미디어 타입 불일치 재현 및 진단 검증을 로컬 모의 응답으로 완료. 수정 후 실계정 재검증 대기 |
+| 정식 GPT 첫 운영 실행 (2026-12-31) | GPT-6.1 Sol, `low`, 웹 검색 꺼짐으로 1회 호출. HTTP 200 수신 후 `incomplete_response`를 저장했고, 재조회에서 같은 Job ID와 Execution ID를 반환. 첫 실행에서 B 답변을 확인하지 못함 |
+| 정식 GPT 수정 후 재검증 (2026-12-31) | 같은 질문·옵션을 새로 등록해 GPT 1회 호출. 일반 Chat에서 A의 독립 답변과 B의 정상 답변이 모두 63으로 일치했고, A가 교차 검증 완료를 확인. 두 MCP 호출과 운영 D1·Worker에서 동일 Job ID·Execution ID 및 `b_complete` 확인 |
 | Sites 예약 정리와 정식 Claude 실행 | 운영 미검증 |
 | 정량 품질 비교 | 사전 등록 12문항, 실측 미실행 |
 
 ### 정식 GPT 운영 실행 분석
 
-운영 Worker는 모델 요청 한 건과 HTTP 200, 그리고 `incomplete_response` 결과 제출 ACK를 기록했어요. 당시에는 응답의 미디어 타입, SSE 완료 이벤트 수신 여부, 파싱 오류를 기록하지 않아 운영 실패의 정확한 지점은 확인할 수 없어요.
+첫 실행에서 Worker는 모델 요청 한 건과 HTTP 200, 그리고 `incomplete_response` 결과 제출 ACK를 기록했어요. 당시에는 응답의 미디어 타입, SSE 완료 이벤트 수신 여부, 파싱 오류를 기록하지 않아 첫 실행의 정확한 실패 지점은 확인할 수 없어요.
 
 PoC와 정식 Worker는 ChatGPT OAuth로 같은 Responses API에 질문과 모델·추론 강도를 보내고 `stream: true`, `store: false`를 사용해요. PoC는 미디어 타입이 일반적인 응답에서도 SSE 본문을 읽었지만, 이전 정식 Worker는 `text/event-stream` 이외의 응답을 본문을 읽기 전에 거부했어요. 로컬에서 완전한 SSE에 `Content-Type`이 없거나 `text/plain`, `application/octet-stream`인 경우를 재현했어요. 수정한 Worker는 이 세 경우에도 SSE 프레임을 검사하고, `response.completed` 이벤트, `response.status == "completed"`, 유효한 답변 텍스트를 모두 확인해요. [OpenAI Responses 스트리밍 안내](https://developers.openai.com/api/docs/guides/streaming-responses)
 
 Worker의 `GPT response` 경고는 Job ID, 분류된 실패 사유, HTTP 상태, 미디어 타입 분류, SSE 이벤트·텍스트 델타 개수, 완료 이벤트 수신 여부를 기록해요. 이를 통해 조기 연결 종료, 잘못된 UTF-8·SSE JSON, 모델의 실패·미완료 이벤트, 완료 상태 또는 답변 검증 실패를 구분할 수 있어요. 인증정보, 질문·답변 원문, 원격 헤더값이나 예외 메시지는 기록에서 제외해요.
+
+수정 후 운영 재검증에서 HTTP 200 응답의 `Content-Type`이 `missing`으로 분류됐어요. Worker는 SSE `response.completed`와 답변을 검증해 `b_complete`를 제출했고, D1은 해당 등록에 Job과 실행 결과를 각각 한 건 저장했어요. 일반 Chat의 재조회와 별도 읽기 전용 확인에서 같은 B 답변과 실행 식별자를 받았어요. Worker 기록에는 GPT 요청 한 건과 종료가 확인됐어요. Claude는 이번 검증에서 호출하지 않았어요.
 
 Day 7 검토 기록은 [Day 7 코드 리뷰](docs/learning/week2-day7.md)에 있어요.
 
