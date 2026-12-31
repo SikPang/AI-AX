@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { cleanupExpiredData } from "../cleanup.mjs";
 import { METADATA_TTL_MS } from "../contracts.mjs";
 import gatewayWithoutIdentity, { createGateway } from "../index.mjs";
+import { openSitesProbeReceipt } from "../sites-identity-probe.mjs";
 import { CLAUDE, GPT, receiptFor, successResult } from "./completion-fixture.mjs";
 import { createTestDatabase, randomKey } from "./database-fixture.mjs";
 
@@ -708,32 +709,47 @@ test("a completion in progress cannot defeat the execution deadline and cleanup"
   assert.equal(storedJob(f, id).finished_at, job.deadline_at);
 });
 
-test("the expiring Sites identity probe records observations without granting access", TIME_LIMIT, async (t) => {
+test("the expiring Sites probe issues an opaque observation without granting access", TIME_LIMIT, async (t) => {
   const f = fixture(t);
   const test_question_id = crypto.randomUUID();
-  const logs = t.mock.method(console, "info", () => {});
+  const origin = "https://queue.invalid";
+  const key = randomKey();
+  const expires = String(Date.now() + 60_000);
   const bindings = {
     ...f.env,
     CROSSCHECK_SITES_PROBE_ID: test_question_id,
-    CROSSCHECK_SITES_PROBE_EXPIRES_AT: String(Date.now() + 60_000),
+    CROSSCHECK_SITES_PROBE_EXPIRES_AT: expires,
+    CROSSCHECK_SITES_PROBE_KEY: key,
   };
   const headers = { "oai-authenticated-user-id": "synthetic-header-id" };
   const call = (id, options = {}) => f.call("get_crosscheck_result", { test_question_id: id }, {
     handler: gatewayWithoutIdentity, bindings, headers, ...options,
   });
+  const open = (receipt, id = test_question_id, site = origin) => openSitesProbeReceipt(key, site, id, expires, receipt);
 
   const result = await call(test_question_id);
-  assert.deepEqual(result.structuredContent, { status: "chat_user_required" });
-  assert.equal(logs.mock.callCount(), 1);
-  const [observation] = logs.mock.calls[0].arguments;
-  assert.equal(observation.includes(headers["oai-authenticated-user-id"]), false);
-  const parsed = JSON.parse(observation);
-  assert.equal(parsed.present, true);
-  assert.match(parsed.fingerprint, /^[0-9a-f]{64}$/);
-  await call(crypto.randomUUID());
-  await call(test_question_id, {
-    bindings: { ...bindings, CROSSCHECK_SITES_PROBE_EXPIRES_AT: String(Date.now() - 1) },
-  });
-  assert.equal(logs.mock.callCount(), 1);
+  const receipt = result.structuredContent.identity_probe_receipt;
+  assert.equal(result.structuredContent.status, "identity_probe");
+  assert.equal(result.isError, undefined);
+  assert.equal(receipt.includes(headers["oai-authenticated-user-id"]), false);
+  const fingerprint = await open(receipt);
+  assert.match(fingerprint, /^[0-9a-f]{64}$/);
+  assert.ok(!receipt.includes(fingerprint));
+  await assert.rejects(open(receipt, crypto.randomUUID()));
+  await assert.rejects(open(receipt, test_question_id, "https://other.invalid"));
+
+  const noIdentity = await call(test_question_id, { headers: {} });
+  assert.equal(await open(noIdentity.structuredContent.identity_probe_receipt), null);
+  for (const blocked of [
+    await call(crypto.randomUUID()),
+    await call(test_question_id, {
+      bindings: { ...bindings, CROSSCHECK_SITES_PROBE_EXPIRES_AT: String(Date.now() - 1) },
+    }),
+    await call(test_question_id, {
+      bindings: { ...bindings, CROSSCHECK_SITES_PROBE_KEY: f.env.CROSSCHECK_RESULT_ENCRYPTION_KEY },
+    }),
+  ]) {
+    assert.deepEqual(blocked.structuredContent, { status: "chat_user_required" });
+  }
   assert.equal(f.calls.length, 0);
 });

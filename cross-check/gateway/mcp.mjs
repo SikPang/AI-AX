@@ -54,7 +54,7 @@ function error(id, code, message, status, data) {
 function toolResult(payload, modern) {
   return {
     ...(modern ? { resultType: "complete" } : {}),
-    ...(payload.status === "b_complete" ? {} : { isError: true }),
+    ...(["b_complete", "identity_probe"].includes(payload.status) ? {} : { isError: true }),
     structuredContent: payload,
     content: [{ type: "text", text: JSON.stringify(payload) }],
   };

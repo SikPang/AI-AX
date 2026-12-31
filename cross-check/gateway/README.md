@@ -61,7 +61,7 @@ node --test gateway/tests/build-sites.test.mjs
 3. 위 조건을 검증한 뒤 Sites가 인증한 `/mcp` 신원만 반환하는 `verifyChatIdentity` 어댑터를 연결해요. 미확인·누락·불일치는 기존처럼 차단해요.
 4. 승인된 정식 Site에서 D1 적용과 예약 정리 호출을 각각 확인해요. 모의 환경을 넘어서는 첫 교차 검증은 별도 모델 호출 승인 뒤 비민감 질문 한 건으로 진행해요.
 
-운영 신원 검증에는 `CROSSCHECK_SITES_PROBE_ID`와 `CROSSCHECK_SITES_PROBE_EXPIRES_AT`를 임시로 설정할 수 있어요. 소유자가 정식 플러그인에서 발급된 확인 ID로 `get_crosscheck_result`를 호출하면, Gateway가 본 신원 헤더의 유무와 사이트 범위 지문을 Worker 로그에 기록해요. 원본 ID·이메일·토큰을 기록하지 않으며 이 호출은 신원 승인이나 Job 생성 없이 끝나요. 유효기간은 UTC Unix 밀리초로 지정하고, 검증 후 두 설정을 제거해요. 플러그인에서 실제로 접근했다는 확인과 비인증·서비스 인증의 진입 테스트가 모두 필요해요. 운영 어댑터를 연결하기 전까지 Chat 도구는 `chat_user_required`를 반환해요.
+운영 신원 확인에는 `CROSSCHECK_SITES_PROBE_ID`, `CROSSCHECK_SITES_PROBE_EXPIRES_AT`, 독립적인 `CROSSCHECK_SITES_PROBE_KEY`를 임시로 설정해요. 로그 수집에 의존하지 않도록, 소유자가 정식 플러그인에서 확인 ID로 `get_crosscheck_result`를 호출하면 `identity_probe_receipt`를 암호화해 돌려줘요. 확인값은 Site·Probe ID·유효기간에 결합되며, 원본 사용자 ID·이메일·토큰은 응답과 로그에서 제외돼요. 확인 호출 자체는 권한을 부여하거나 Job을 생성하지 않아요. 운영 어댑터는 만료 전 확인값과 비인증·서비스 인증의 진입 테스트를 확인한 뒤 연결하고, 검증을 마치면 임시 설정을 제거해요. 일반 Chat 도구는 신원 연결 전까지 `chat_user_required`를 반환해요.
 
 ### Mac의 운영 접속값
 

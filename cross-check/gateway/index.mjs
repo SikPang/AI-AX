@@ -8,7 +8,7 @@ import { cancelOwnedJob, readWorkerJob } from "./job-state.mjs";
 import { handleMcp } from "./mcp.mjs";
 import { createRegistrationService } from "./registrations.mjs";
 import { createResultService } from "./results.mjs";
-import { observeSitesIdentity } from "./sites-identity-probe.mjs";
+import { probeSitesIdentity } from "./sites-identity-probe.mjs";
 import { validStorageKeys } from "./storage-cipher.mjs";
 import { MAX_WAIT_MS, runToolCall } from "./wait-for-result.mjs";
 
@@ -81,21 +81,21 @@ export function createGateway({
         return handleOwner(pathname, request, env, services);
       }
       if (pathname !== MCP_PATH) return handleWorker(pathname, request, env, services);
-      return handleMcp(request, origins, (name, args) => runToolCall({
-        name,
-        args,
-        verifyOwner: async () => {
-          await observeSitesIdentity(request, env, name, args);
-          return authenticateChat(request, env, verifyChatIdentity);
-        },
-        createJob: validStorageKeys(services)
-          ? createRegistrationService(services).createJob
-          : () => ({ status: "queue_unavailable" }),
-        results: createResultService(services),
-        requestSignal: request.signal,
-        waitTimeoutMs,
-        pollIntervalMs,
-      }));
+      return handleMcp(request, origins, async (name, args) => {
+        const probe = await probeSitesIdentity(request, env, name, args);
+        return probe ?? runToolCall({
+          name,
+          args,
+          verifyOwner: () => authenticateChat(request, env, verifyChatIdentity),
+          createJob: validStorageKeys(services)
+            ? createRegistrationService(services).createJob
+            : () => ({ status: "queue_unavailable" }),
+          results: createResultService(services),
+          requestSignal: request.signal,
+          waitTimeoutMs,
+          pollIntervalMs,
+        });
+      });
     },
   };
 }
