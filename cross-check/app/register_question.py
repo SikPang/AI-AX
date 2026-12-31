@@ -186,7 +186,8 @@ def chat_message(
     return (
         "질문 등록과 함께 CrossCheck의 B 작업이 대기열에 들어갔어. "
         "도구를 호출하거나 B의 결과를 보기 전에 아래 JSON의 question에 독립적으로 답해 줘. "
-        "아래 값은 모두 그대로 유지하고 initial_answer에 네 최초 답변을 넣어 "
+        "test_question_id와 registration_receipt를 포함해 아래 JSON의 모든 값을 그대로 유지하고 "
+        "initial_answer에 네 최초 답변을 넣어 "
         "CrossCheck의 crosscheck 도구로 기존 B 작업의 결과를 받아 줘.\n"
         "도구가 반환한 B의 답변과 근거를 확인하고 최종 답변을 보여 줘. "
         "응답 대기가 끝났다면 같은 test_question_id로 get_crosscheck_result를 호출해 줘. "

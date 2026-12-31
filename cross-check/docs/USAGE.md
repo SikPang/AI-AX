@@ -25,7 +25,9 @@ B의 기본 모델은 Claude Sonnet 5.6이고 추론 강도는 `high`예요. `--
 
 `--question-file`을 생략하면 표준 입력의 끝까지 읽어요. 파일의 CRLF, 앞뒤 공백, 마지막 줄바꿈을 유지해요. 웹 검색을 허용하려면 `--web-search`를 붙여요.
 
-등록 전에 선택한 Provider의 Worker가 대기 중이어야 해요. 등록이 성공하면 B는 다음 폴링에서 최대 12초 내에 Job을 청구할 수 있어요. CLI가 출력한 메시지를 일반 Chat에 붙여 넣으면 A가 먼저 독립 답변을 작성하고, `crosscheck`가 같은 B Job의 결과를 기다려요. 저장된 B 답변은 완료 후 10분간 조회할 수 있어요. 등록 프로토콜 2를 사용하는 CLI와 Gateway를 함께 적용해야 해요. [Gateway 운영 연결 준비](../gateway/README.md#sites-빌드와-운영-연결)
+등록 전에 선택한 Provider의 Worker가 대기 중이어야 해요. 등록이 성공하면 B는 다음 폴링에서 최대 12초 내에 Job을 청구할 수 있어요. 일반 Chat에서 `@CrossCheck`를 선택하고 CLI가 출력한 메시지 전체를 JSON 블록까지 붙여 넣어요. A는 독립 답변을 작성한 뒤 `crosscheck`로 같은 B Job의 결과를 기다려요. 저장된 B 답변은 완료 후 10분간 조회할 수 있어요. 등록 프로토콜 2를 사용하는 CLI와 Gateway를 함께 적용해야 해요. [Gateway 운영 연결 준비](../gateway/README.md#sites-빌드와-운영-연결)
+
+일반 Chat에 질문 본문만 입력하면 등록 정보가 생기지 않아요. `crosscheck`에는 CLI가 발급한 `test_question_id`와 `registration_receipt`가 모두 필요해요. `original_question_unverified`가 반환됐으면 기존 등록의 CLI 출력 전체를 사용해요. 아직 등록하지 않은 질문은 CLI에서 먼저 등록해요.
 
 ## Worker
 

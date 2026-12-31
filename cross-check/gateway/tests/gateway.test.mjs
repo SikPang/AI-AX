@@ -272,6 +272,7 @@ test("MCP negotiation, routing and request validation keep the queue private", T
   assert.deepEqual(listing.tools.map(({ name }) => name), ["crosscheck", "get_crosscheck_result"]);
   assert.deepEqual(listing.tools[0].inputSchema.properties.model.enum,
     ["gpt-6.2-sol", "gpt-6.1-sol", "claude-sonnet-5-6", "claude-sonnet-5-5"]);
+  assert.match(listing.tools[0].description, /ask the user to paste the full CLI output/);
   assert.equal((await f.rpc("tools/list", {}, { headers: { origin: "null" } })).status, 403);
   assert.equal((await f.rpc("tools/list", {}, { headers: { "mcp-method": "tools/call" } })).status, 400);
   assert.equal((await f.rpc("tools/list", {
@@ -300,6 +301,27 @@ test("MCP negotiation, routing and request validation keep the queue private", T
   }, { notification: true, owner: OWNER })).status, 202);
   assert.equal(f.countJobs(), 1);
 });
+
+test("crosscheck requires the existing CLI registration ID and receipt before looking up a Job",
+  TIME_LIMIT, async (t) => {
+    const f = fixture(t);
+    const options = { ...GPT, model: "gpt-6.2-sol", reasoning_effort: "high", web_search: true };
+    const unregistered = crosscheckInput({ test_question_id: "", registration_receipt: "" }, options);
+    const missing = await f.call("crosscheck", unregistered, { owner: OWNER });
+    assert.equal(missing.isError, true);
+    assert.deepEqual(missing.structuredContent, { status: "original_question_unverified" });
+    assert.equal(f.countJobs(), 0);
+    assert.equal(f.calls.length, 0);
+
+    const id = await f.register(options);
+    const callsBefore = f.calls.length;
+    const missingReceipt = await f.call("crosscheck", {
+      ...f.input(id, options), registration_receipt: "",
+    }, { owner: OWNER });
+    assert.deepEqual(missingReceipt.structuredContent, { status: "invalid_arguments" });
+    assert.equal(f.countJobs(), 1);
+    assert.equal(f.calls.length, callsBefore);
+  });
 
 test("cancelling a blocked MCP response preserves a committed result for recovery", TIME_LIMIT, async (t) => {
   const f = fixture(t);

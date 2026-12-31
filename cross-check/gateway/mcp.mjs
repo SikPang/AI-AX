@@ -10,10 +10,19 @@ const CAPABILITIES = { tools: {} };
 const NO_CACHE = { ttlMs: 0, cacheScope: "private" };
 const MAX_MCP_BYTES = 256 * 1024;
 
-const registrationId = { type: "string", format: "uuid" };
+const registrationId = {
+  type: "string",
+  format: "uuid",
+  description: "Exact test_question_id from the user's CrossCheck question-registration CLI output.",
+};
 const crosscheckProperties = {
   test_question_id: registrationId,
-  registration_receipt: { type: "string", minLength: 1, maxLength: MAX_REGISTRATION_RECEIPT_BYTES },
+  registration_receipt: {
+    type: "string",
+    minLength: 1,
+    maxLength: MAX_REGISTRATION_RECEIPT_BYTES,
+    description: "Exact registration_receipt from the same CLI output as test_question_id.",
+  },
   question: { type: "string", minLength: 1, maxLength: MAX_QUESTION_BYTES },
   context: { type: "string", const: "" },
   initial_answer: { type: "string", minLength: 1, maxLength: MAX_DRAFT_BYTES },
@@ -26,7 +35,13 @@ const crosscheckProperties = {
 const TOOLS = [
   {
     name: "crosscheck",
-    description: "Wait for the existing B answer after writing your independent answer. Send the registration ID and receipt, verbatim question, empty context, and your initial answer. Verify B's answer and sources independently. On a tool error, label your answer as not cross-checked.",
+    description: [
+      "Wait for the existing B answer after writing your independent answer.",
+      "This tool requires prior question registration through the local CrossCheck CLI.",
+      "If either test_question_id or registration_receipt is missing or blank, ask the user to paste the full CLI output and do not call this tool. Never invent either value.",
+      "Send the exact registration fields, question and model settings from that output, plus empty context and your initial answer.",
+      "Verify B's answer and sources independently. On a tool error, label your answer as not cross-checked.",
+    ].join(" "),
     inputSchema: {
       type: "object", properties: crosscheckProperties, required: Object.keys(crosscheckProperties),
       additionalProperties: false,

@@ -127,6 +127,7 @@ def test_cli_preserves_file_bytes_and_emits_the_chat_message(
         **options,
     }
     assert "도구를 호출하거나 B의 결과를 보기 전에" in captured.out
+    assert "test_question_id와 registration_receipt를 포함해" in captured.out
     assert f"접수된 B Job {JOB_ID}" in captured.err
     assert "initial_answer" in captured.out
     assert all(
