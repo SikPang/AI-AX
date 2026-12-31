@@ -95,7 +95,9 @@ Worker는 Provider를 호출하기 전에 Claim을 확인하고 실행 중에는
 
 `cleanupExpiredData(db)`는 기존 스키마에서 동작하는 D1 트랜잭션 배치를 실행해요. 대기 또는 실행 기한을 넘긴 Job을 `expired` 또는 `timed_out`으로 전환하고, 원래 기한을 종료 시각으로 기록해요. `0002_terminal_deadlines.sql`의 Trigger도 이 시각과 명시적 취소 기한을 검사해요. 이미 생성된 유효한 Job의 질문은 등록 TTL이 지나도 Claim 전달에 필요할 때 보존해요. 만료된 미사용 질문과 종료된 Job의 질문 암호문, 저장한 지 10분이 지난 결과 암호문을 제거해요. Job 종료 후 24시간이 지나면 기존 외래 키로 Job과 완료 영수증을 함께 삭제해요. 참조가 없는 등록 행은 등록 만료 후 24시간이 지나면 삭제해요. 조회와 완료 확인은 정리 작업이 늦어져도 동일한 기한을 적용해요.
 
-Fetch 진입점과 분리된 `scheduled` 어댑터에서 같은 함수를 호출해요. Sites는 게시한 Site에 연결되는 클라우드 예약 작업을 안내해요. 그 예약 작업이 이 Gateway의 코드 수준 `scheduled` 핸들러를 호출하고 동일한 D1 바인딩을 사용할 수 있는지는 미확인 상태예요. 예약 설정은 적용하지 않았어요. 암호문 제거는 활성 DB 행에 적용되며 백업과 복제본의 물리적 삭제는 별도예요. [Sites 예약 작업 안내](https://help.openai.com/en/articles/20001339-creating-and-using-chatgpt-sites)
+Fetch 진입점과 분리된 `scheduled` 어댑터에서 같은 함수를 호출해요. 2026-12-31에 정식 Site의 연결된 예약 작업은 0개였어요. Sites의 클라우드 예약 작업과 Worker의 `scheduled` 이벤트는 각각 실행 경로에 연결되어야 해요. 이번 확인에서 Sites가 해당 이벤트를 호출하도록 구성하는 경로는 확인되지 않았어요. 암호문 정리는 활성 D1 행을 기준으로 관측했어요. [Sites 예약 작업 안내](https://help.openai.com/en/articles/20001339-creating-and-using-chatgpt-sites) · [Cloudflare Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
+
+운영 D1의 기존 완료 실행 5건 모두 결과 만료 시각은 저장 후 10분, 메타데이터 만료 시각은 종료 후 24시간으로 기록돼 있었어요. 18:33:50(한국시간)에 5건 모두 결과 만료를 넘겼고, 5건 모두 `result_ciphertext`가 남아 있었어요. 가장 최근 실행을 만료 전후에 조회하니 `b_complete`에서 `result_expired`로 바뀌었어요. 관측 당시 24시간이 지난 실행은 없었고 최초 만료 예정은 2027-01-01 12:36:29(한국시간)이었어요. 10분 경계의 암호문 제거와 24시간 경계의 Job·완료 레코드 삭제는 로컬 SQLite 테스트에서 확인했어요.
 
 로컬 검증은 Node의 Fetch API와 SQLite, 모의 Chat 신원으로 실행해요.
 
