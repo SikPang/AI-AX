@@ -8,6 +8,7 @@ import { cancelOwnedJob, readWorkerJob } from "./job-state.mjs";
 import { handleMcp } from "./mcp.mjs";
 import { createRegistrationService } from "./registrations.mjs";
 import { createResultService } from "./results.mjs";
+import { observeSitesIdentity } from "./sites-identity-probe.mjs";
 import { validStorageKeys } from "./storage-cipher.mjs";
 import { MAX_WAIT_MS, runToolCall } from "./wait-for-result.mjs";
 
@@ -83,7 +84,10 @@ export function createGateway({
       return handleMcp(request, origins, (name, args) => runToolCall({
         name,
         args,
-        verifyOwner: () => authenticateChat(request, env, verifyChatIdentity),
+        verifyOwner: async () => {
+          await observeSitesIdentity(request, env, name, args);
+          return authenticateChat(request, env, verifyChatIdentity);
+        },
         createJob: validStorageKeys(services)
           ? createRegistrationService(services).createJob
           : () => ({ status: "queue_unavailable" }),

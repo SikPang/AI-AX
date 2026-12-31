@@ -13,10 +13,13 @@ test("Sites artifact loads the Gateway and applies journaled SQL one statement a
   t.after(() => rm(temporary, { recursive: true, force: true }));
   const base = pathToFileURL(temporary + "/");
   const dist = new URL("dist/", base);
-  assert.equal(await buildSites(dist), false);
+  const manifestPath = new URL("fixture-hosting.json", base);
+  const template = { capabilities: ["mcp"], d1: "DB", r2: null };
+  await writeFile(manifestPath, JSON.stringify(template));
+  assert.equal(await buildSites(dist, manifestPath), false);
   const metadata = new URL(".openai/", dist);
   const hosting = JSON.parse(await readFile(new URL("hosting.json", metadata), "utf8"));
-  assert.deepEqual(hosting, { capabilities: ["mcp"], d1: "DB", r2: null });
+  assert.deepEqual(hosting, template);
   assert.deepEqual((await readdir(dist)).sort(), [".openai", "server"]);
 
   const { db, sql } = createTestDatabase(t, { schema: "" });
@@ -59,7 +62,6 @@ test("Sites artifact loads the Gateway and applies journaled SQL one statement a
   assert.equal((await mcp.json()).result.structuredContent.status, "chat_user_required");
   await gateway.scheduled({}, env);
 
-  const manifestPath = new URL("fixture-hosting.json", base);
   await writeFile(manifestPath, JSON.stringify({ ...hosting, project_id: "synthetic-project-id" }));
   assert.equal(await buildSites(dist, manifestPath), true);
   const configured = JSON.parse(await readFile(new URL("hosting.json", metadata), "utf8"));

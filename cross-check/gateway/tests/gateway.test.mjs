@@ -707,3 +707,33 @@ test("a completion in progress cannot defeat the execution deadline and cleanup"
   assert.equal(f.sql.prepare("SELECT count(*) AS count FROM job_results").get().count, 0);
   assert.equal(storedJob(f, id).finished_at, job.deadline_at);
 });
+
+test("the expiring Sites identity probe records observations without granting access", TIME_LIMIT, async (t) => {
+  const f = fixture(t);
+  const test_question_id = crypto.randomUUID();
+  const logs = t.mock.method(console, "info", () => {});
+  const bindings = {
+    ...f.env,
+    CROSSCHECK_SITES_PROBE_ID: test_question_id,
+    CROSSCHECK_SITES_PROBE_EXPIRES_AT: String(Date.now() + 60_000),
+  };
+  const headers = { "oai-authenticated-user-id": "synthetic-header-id" };
+  const call = (id, options = {}) => f.call("get_crosscheck_result", { test_question_id: id }, {
+    handler: gatewayWithoutIdentity, bindings, headers, ...options,
+  });
+
+  const result = await call(test_question_id);
+  assert.deepEqual(result.structuredContent, { status: "chat_user_required" });
+  assert.equal(logs.mock.callCount(), 1);
+  const [observation] = logs.mock.calls[0].arguments;
+  assert.equal(observation.includes(headers["oai-authenticated-user-id"]), false);
+  const parsed = JSON.parse(observation);
+  assert.equal(parsed.present, true);
+  assert.match(parsed.fingerprint, /^[0-9a-f]{64}$/);
+  await call(crypto.randomUUID());
+  await call(test_question_id, {
+    bindings: { ...bindings, CROSSCHECK_SITES_PROBE_EXPIRES_AT: String(Date.now() - 1) },
+  });
+  assert.equal(logs.mock.callCount(), 1);
+  assert.equal(f.calls.length, 0);
+});

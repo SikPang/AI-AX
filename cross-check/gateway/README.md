@@ -52,7 +52,7 @@ node --test gateway/tests/build-sites.test.mjs
 
 `gateway/dist/server/index.js`는 Worker ESM 진입점이에요. `gateway/dist/.openai/hosting.json`은 MCP와 `DB` 바인딩을 선언해요. `gateway/dist/.openai/drizzle/`에는 정식 SQL 두 건과 적용 순서를 담은 저널이 포함돼요. `0001_initial`은 테이블·인덱스·Trigger를 만들고, `0002_terminal_deadlines`는 종료 기한을 검사하는 Trigger를 추가해요. 각 Trigger 본문은 하나의 SQLite 문으로 패키징해요. [Drizzle SQL 구분자 문서](https://orm.drizzle.team/docs/drizzle-config-file#breakpoints)
 
-현재 산출물에는 Site ID가 없어요. 새 비공개 정식 Site 연결이 승인되면 `gateway/`를 Site 소스 루트로 사용하고 해당 Site의 `project_id`를 원본 `.openai/hosting.json`에 설정한 뒤 다시 빌드해요. 정식 Site의 D1 바인딩과 마이그레이션 대상이 맞는지 확인한 뒤 Sites 게시 경로로 적용해요. 기존 PoC Site와 그 마이그레이션 이력은 보존해요. 정식 Site에는 별도 비밀 바인딩과 D1을 준비해요.
+공용 Git 소스의 매니페스트에는 Site ID를 포함하지 않아요. 비공개 배포에는 `gateway/`를 별도 Site 소스 루트로 사용하고 그 Site의 `project_id`를 Site 전용 `.openai/hosting.json`에 설정한 뒤 빌드해요. 정식 Site의 D1 바인딩과 마이그레이션 대상이 맞는지 확인한 뒤 Sites 게시 경로로 적용해요. 기존 PoC Site와 그 마이그레이션 이력은 보존해요. 정식 Site에는 별도 비밀 바인딩과 D1을 준비해요.
 
 운영 연결에서 확인할 항목이에요.
 
@@ -60,6 +60,14 @@ node --test gateway/tests/build-sites.test.mjs
 2. 확인한 동일 ID를 `CROSSCHECK_REGISTRATION_OWNER_ID`와 Worker 자격 증명의 `ownerIds`에 설정해요. 표시용 이메일과 PoC Site의 ID를 소유자 식별에 사용하지 않아요. 등록 토큰, Worker 토큰, 질문 키와 결과 키는 별도 비밀로 설정해요.
 3. 위 조건을 검증한 뒤 Sites가 인증한 `/mcp` 신원만 반환하는 `verifyChatIdentity` 어댑터를 연결해요. 미확인·누락·불일치는 기존처럼 차단해요.
 4. 승인된 정식 Site에서 D1 적용과 예약 정리 호출을 각각 확인해요. 모의 환경을 넘어서는 첫 교차 검증은 별도 모델 호출 승인 뒤 비민감 질문 한 건으로 진행해요.
+
+운영 신원 검증에는 `CROSSCHECK_SITES_PROBE_ID`와 `CROSSCHECK_SITES_PROBE_EXPIRES_AT`를 임시로 설정할 수 있어요. 소유자가 정식 플러그인에서 발급된 확인 ID로 `get_crosscheck_result`를 호출하면, Gateway가 본 신원 헤더의 유무와 사이트 범위 지문을 Worker 로그에 기록해요. 원본 ID·이메일·토큰을 기록하지 않으며 이 호출은 신원 승인이나 Job 생성 없이 끝나요. 유효기간은 UTC Unix 밀리초로 지정하고, 검증 후 두 설정을 제거해요. 플러그인에서 실제로 접근했다는 확인과 비인증·서비스 인증의 진입 테스트가 모두 필요해요. 운영 어댑터를 연결하기 전까지 Chat 도구는 `chat_user_required`를 반환해요.
+
+### Mac의 운영 접속값
+
+운영 접속 확인에서는 Sites 서비스 토큰, 등록 토큰, Worker 토큰을 별도 macOS 로그인 키체인 항목에 저장했어요. 항목의 계정 이름은 `crosscheck-ai`, 서비스 이름은 `<정식 호스트>/crosscheck/site`, `<정식 호스트>/crosscheck/registration`, `<정식 호스트>/crosscheck/worker`예요. 암호화 키는 Sites 비밀값에 보관해요.
+
+새 일반 Chat에서 **플러그인 → Personal → Created by you**를 열고 정식 **CrossCheck AI**를 선택해요. 필요하면 Connect를 누른 뒤 새 Chat에서 정식 플러그인을 첨부해요. 운영 신원이 연결되기 전에는 승인된 조회 확인에만 사용하고, 모델 실행과 Worker 시작은 별도 승인 후 진행해요.
 
 ## 대기와 결과 복구
 
