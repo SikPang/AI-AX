@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import signal
 import sys
 from contextlib import AsyncExitStack
 
@@ -54,6 +55,21 @@ async def run(config: WorkerConfig) -> None:
         await run_worker(config, providers)
 
 
+async def run_until_stopped(config: WorkerConfig) -> None:
+    if sys.platform == "win32":
+        await run(config)
+        return
+
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    assert task is not None
+    loop.add_signal_handler(signal.SIGTERM, task.cancel)
+    try:
+        await run(config)
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m app.worker",
@@ -68,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = load_config()
-        asyncio.run(run(config))
+        asyncio.run(run_until_stopped(config))
     except WorkerConfigError as error:
         print(f"Worker configuration error: {error}", file=sys.stderr)
         return 2

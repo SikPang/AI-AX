@@ -1,5 +1,6 @@
 import asyncio
 import secrets
+import sys
 from unittest.mock import AsyncMock
 
 import httpx
@@ -194,3 +195,37 @@ def test_cli_does_not_echo_unexpected_arguments_or_exception_details(
 
     assert entrypoint.main([]) == 1
     assert token not in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGTERM handling")
+async def test_sigterm_cancels_worker_and_runs_cleanup():
+    program = """\
+import asyncio
+from app.worker import __main__ as entrypoint
+
+async def run(_config):
+    try:
+        print("ready", flush=True)
+        await asyncio.Future()
+    finally:
+        print("cleaned", flush=True)
+
+entrypoint.load_config = lambda: None
+entrypoint.run = run
+raise SystemExit(entrypoint.main([]))
+"""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", program, stdout=asyncio.subprocess.PIPE
+    )
+    assert process.stdout is not None
+    try:
+        assert await asyncio.wait_for(process.stdout.readline(), 5) == b"ready\n"
+        process.terminate()
+        stdout, _ = await asyncio.wait_for(process.communicate(), 5)
+        assert stdout == b"cleaned\n"
+        assert process.returncode == 130
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()

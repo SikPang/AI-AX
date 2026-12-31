@@ -31,6 +31,19 @@ B의 기본 모델은 Claude Sonnet 5.6이고 추론 강도는 `high`예요. `--
 
 ## Worker
 
+Mac에서 설치를 마쳤다면 `cross-check/`의 `init.sh`로 Worker를 백그라운드에서 관리해요.
+
+```sh
+./init.sh         # Claude로 시작
+./init.sh gpt     # GPT로 시작
+./init.sh status  # 실행 상태와 로그 경로 확인
+./init.sh stop    # 실행 중인 Worker 종료
+```
+
+시작할 때 선택한 계정의 추가 유료 사용을 껐는지 확인하고, 토큰은 기존 macOS 키체인에서 읽어요. 터미널을 닫아도 Worker는 실행돼요. 로그의 기본 경로는 `~/.local/state/crosscheck/worker.log`예요. 실행 중에 Provider를 바꾸려면 먼저 `./init.sh stop`을 실행해요.
+
+### 직접 실행
+
 인증정보나 서버 연결 없이 도움말을 확인할 수 있어요.
 
 ```sh
