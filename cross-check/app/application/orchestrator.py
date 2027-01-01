@@ -4,6 +4,8 @@ from time import perf_counter
 from app.application.ports import ProviderPort
 from app.domain.enums import Provider, ProviderErrorCode
 from app.domain.models import (
+    PROVIDER_MODELS,
+    ProviderOptions,
     ProviderResult,
     VerifiedJobInput,
     WebEvidence,
@@ -14,6 +16,17 @@ from app.domain.models import (
 class Orchestrator:
     def __init__(self, providers: dict[Provider, ProviderPort]):
         self._providers = dict(providers)
+
+    def fallback_options(self, options: ProviderOptions) -> ProviderOptions | None:
+        other = Provider.GPT if options.provider == Provider.CLAUDE else Provider.CLAUDE
+        if other not in self._providers:
+            return None
+        return ProviderOptions(
+            provider=other,
+            model=PROVIDER_MODELS[other],
+            reasoning_effort=options.reasoning_effort,
+            web_search=options.web_search,
+        )
 
     async def execute(self, job: VerifiedJobInput) -> ProviderResult:
         started = perf_counter()

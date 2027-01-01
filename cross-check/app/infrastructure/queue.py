@@ -320,17 +320,22 @@ def _serialize_web_evidence(
 def serialize_sites_result(completion: JobCompletion) -> dict[str, object]:
     result = completion.result
     options = completion.options
+    fallback = (
+        {"fallback": completion.fallback.model_dump(mode="json")}
+        if completion.fallback is not None
+        else {}
+    )
     if result.outcome != "b_complete":
-        return {"status": result.outcome}
+        return {"status": result.outcome, **fallback}
 
     answer = result.answer
     if not answer or not answer.strip(SITES_WHITESPACE):
-        return {"status": "incomplete_response"}
+        return {"status": "incomplete_response", **fallback}
     if (
         len(answer) > _MAX_RESULT_BYTES
         or len(answer.encode("utf-8")) > _MAX_RESULT_BYTES
     ):
-        return {"status": "response_too_large"}
+        return {"status": "response_too_large", **fallback}
 
     sources, web_evidence = _serialize_web_evidence(completion)
     output_tokens = result.token_usage.output_tokens if result.token_usage else None
@@ -345,6 +350,7 @@ def serialize_sites_result(completion: JobCompletion) -> dict[str, object]:
         "status": "b_complete",
         "answer": answer,
         "sources": sources,
+        **fallback,
         "metadata": {
             "provider": options.provider,
             "requested_model": result.requested_model,
@@ -363,5 +369,5 @@ def serialize_sites_result(completion: JobCompletion) -> dict[str, object]:
     }
 
     if len(encode_json(payload)) > _MAX_RESULT_BYTES:
-        return {"status": "response_too_large"}
+        return {"status": "response_too_large", **fallback}
     return payload

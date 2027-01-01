@@ -928,7 +928,7 @@ test("one Chat turn starts B, submits A's draft and reads the same Job", TIME_LI
   const { registration_receipt, expires_at, ...identifiers } = started;
   assert.deepEqual(identifiers, {
     status: "registered", test_question_id: job.registration_id, job_id: job.id,
-    provider: "claude", model: "claude-sonnet-5-6", reasoning_effort: "high", web_search: false,
+    provider: "claude", model: "claude-sonnet-5-6", reasoning_effort: "high", web_search: true,
   });
   assert.ok(registration_receipt);
   assert.ok(Number.isFinite(Date.parse(expires_at)));
@@ -939,9 +939,9 @@ test("one Chat turn starts B, submits A's draft and reads the same Job", TIME_LI
   const claim = await (await f.worker(CLAIM, {}, { provider: "claude" })).json();
   assert.deepEqual(claim.input, {
     question: QUESTION, context: "", provider: "claude", model: "claude-sonnet-5-6",
-    reasoning_effort: "high", web_search: false,
+    reasoning_effort: "high", web_search: true,
   });
-  const options = { ...CLAUDE, model: "claude-sonnet-5-6", web_search: false };
+  const options = { ...CLAUDE, model: "claude-sonnet-5-6", web_search: true };
   await status(await f.worker(COMPLETE, receiptFor(job.id, successResult(options))), 200, "completed");
 
   // B's saved answer stays unreadable until A submits a draft.

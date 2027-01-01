@@ -8,6 +8,7 @@ import pytest
 
 from app.auth.errors import AuthError, AuthErrorCode
 from app.auth.siwc import ChatGPTAuth
+from app.domain.enums import Provider
 from app.providers.claude import ClaudeProvider
 from app.worker import __main__ as entrypoint
 from app.worker.config import WorkerConfigError, load_config
@@ -141,26 +142,41 @@ async def test_checks_selected_auth_before_claim_and_closes_on_cancel(
     assert all(client.is_closed for client in clients)
 
 
-@pytest.mark.parametrize("failed_provider", ["gpt", "claude"])
-def test_failed_auth_stops_before_queue(
-    monkeypatch, capsys, worker_env, failed_provider
+@pytest.mark.parametrize(
+    ("selection", "gpt_ok", "claude_ok"),
+    [
+        ("gpt", False, False),
+        ("claude", False, False),
+        ("gpt,claude", False, False),
+        ("gpt,claude", True, False),
+        ("gpt,claude", False, True),
+    ],
+)
+def test_startup_continues_if_any_selected_provider_authenticates(
+    monkeypatch, capsys, worker_env, selection, gpt_ok, claude_ok
 ):
     for name, value in worker_env.items():
         monkeypatch.setenv(name, value)
+    monkeypatch.setenv("CROSSCHECK_PROVIDERS", selection)
     gpt_auth = AsyncMock(return_value=secrets.token_urlsafe(32))
-    if failed_provider == "gpt":
+    if not gpt_ok:
         gpt_auth.side_effect = AuthError(AuthErrorCode.LOGIN_REQUIRED)
-    claude_auth = AsyncMock(return_value=False)
+    claude_auth = AsyncMock(return_value=claude_ok)
     run_worker = AsyncMock()
     monkeypatch.setattr(ChatGPTAuth, "get_access_token", gpt_auth)
     monkeypatch.setattr(ClaudeProvider, "verify_authentication", claude_auth)
     monkeypatch.setattr(entrypoint, "run_worker", run_worker)
 
-    assert entrypoint.main([]) == 1
-    run_worker.assert_not_called()
-    assert claude_auth.await_count == (0 if failed_provider == "gpt" else 1)
+    if gpt_ok or claude_ok:
+        assert entrypoint.main([]) == 0
+        assert set(run_worker.call_args.args[1]) == {Provider.GPT, Provider.CLAUDE}
+    else:
+        assert entrypoint.main([]) == 1
+        run_worker.assert_not_called()
+    assert claude_auth.await_count == ("claude" in selection)
     error = capsys.readouterr().err
-    assert failed_provider in error.lower()
+    if not (gpt_ok or claude_ok):
+        assert all(provider in error.lower() for provider in selection.split(","))
     assert worker_env["CROSSCHECK_SITES_TOKEN"] not in error
     assert worker_env["CROSSCHECK_WORKER_TOKEN"] not in error
 

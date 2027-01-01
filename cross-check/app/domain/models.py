@@ -190,6 +190,13 @@ class ClaimedJob(BaseModel):
         return VerifiedJobInput.validate_question(value)
 
 
+class ProviderFallback(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    from_provider: Provider
+    reason: ProviderErrorCode
+
+
 class JobCompletion(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -199,4 +206,5 @@ class JobCompletion(BaseModel):
     worker_started_at: AwareDatetime
     worker_finished_at: AwareDatetime
     options: ProviderOptions
+    fallback: ProviderFallback | None = None
     worker_elapsed_ms: int = Field(ge=0, le=150_000, strict=True)

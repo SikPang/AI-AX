@@ -1,4 +1,4 @@
-import { MAX_RESULT_BYTES, isWireUuid, validText } from "./contracts.mjs";
+import { MAX_RESULT_BYTES, PROVIDERS, isWireUuid, modelForProvider, validText } from "./contracts.mjs";
 import { readJson } from "./http.mjs";
 
 const MAX_REQUEST_BYTES = 128 * 1024;
@@ -87,22 +87,31 @@ function validMetadata(metadata) {
 }
 
 export function validResult(result) {
-  if (result?.status !== "b_complete") {
-    return hasFields(result, ["status"]) && FAILURE_STATUSES.has(result.status);
+  const fallbackFields = Object.hasOwn(result ?? {}, "fallback") ? ["fallback"] : [];
+  if (fallbackFields.length && (!hasFields(result.fallback, ["from_provider", "reason"]) ||
+      !PROVIDERS.includes(result.fallback.from_provider) || !FAILURE_STATUSES.has(result.fallback.reason))) {
+    return false;
   }
-  return hasFields(result, ["status", "answer", "sources", "metadata"]) && validText(result.answer, MAX_REQUEST_BYTES) &&
+  if (result?.status !== "b_complete") {
+    return hasFields(result, ["status", ...fallbackFields]) && FAILURE_STATUSES.has(result.status);
+  }
+  return hasFields(result, ["status", "answer", "sources", "metadata", ...fallbackFields]) &&
+    validText(result.answer, MAX_REQUEST_BYTES) &&
     validMetadata(result.metadata) && Array.isArray(result.sources) && result.sources.length <= MAX_SOURCES &&
     (result.metadata.web_search || result.sources.length === 0) && result.sources.every(validSource);
 }
 
 export function matchesRegisteredOptions(result, registration) {
+  const { provider, model, reasoning_effort, web_search } = registration;
+  if (result.fallback && result.fallback.from_provider !== provider) return false;
   if (result.status !== "b_complete") return true;
   const metadata = result.metadata;
-  const { provider, model, reasoning_effort, web_search } = registration;
-  return metadata.provider === provider && metadata.requested_model === model &&
-    (metadata.model === null || metadata.model === model) && metadata.requested_effort === reasoning_effort &&
+  const actualProvider = result.fallback ? PROVIDERS.find((candidate) => candidate !== provider) : provider;
+  const actualModel = result.fallback ? modelForProvider(actualProvider) : model;
+  return metadata.provider === actualProvider && metadata.requested_model === actualModel &&
+    (metadata.model === null || metadata.model === actualModel) && metadata.requested_effort === reasoning_effort &&
     (metadata.reported_effort === null || metadata.reported_effort === reasoning_effort) &&
-    metadata.web_search === Boolean(web_search) && metadata.stored === (provider === "gpt" ? false : null);
+    metadata.web_search === Boolean(web_search) && metadata.stored === (actualProvider === "gpt" ? false : null);
 }
 
 export async function readCompletion(request) {

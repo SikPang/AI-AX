@@ -21,7 +21,9 @@ node gateway/scripts/build-sites.mjs
 
 ChatGPT는 같은 턴에서 `start_crosscheck` → 독립 답변 작성 → `crosscheck` 순서로 호출한 뒤, B의 답변과 근거를 확인하고 최종 답변을 보여 줘요. 등록 ID와 영수증은 도구 사이에서 ChatGPT가 전달하므로 직접 입력할 값은 없어요.
 
-B의 기본 모델은 Claude Sonnet 5.6, 추론 강도는 `high`, 웹 검색은 꺼짐이에요. 바꾸려면 "GPT로 교차 검증해 줘", "추론 강도 medium으로", "웹 검색을 허용해 줘"처럼 질문에 적어요. 선택한 Provider의 Worker가 실행 중이어야 해요. Worker가 12초 안에 작업을 가져가지 않으면 `worker_unavailable`이 돼요.
+B의 기본 모델은 Claude Sonnet 5.6, 추론 강도는 `high`이고 웹 검색은 켜져 있어요. 바꾸려면 "GPT로 교차 검증해 줘", "추론 강도 medium으로", "웹 검색 없이 교차 검증해 줘"처럼 질문에 적어요. Worker가 12초 안에 작업을 가져가지 않으면 `worker_unavailable`이 돼요.
+
+Worker가 Claude와 GPT를 모두 사용하도록 실행되면, 첫 모델이 오류를 반환하거나 남은 추론 시간의 절반(최대 45초) 안에 답하지 못했을 때 다른 모델의 기본 모델로 한 번 전환해요. 두 번째 모델은 남은 시간 안에서 같은 질문과 추론 강도, 웹 검색 설정을 사용해요. 결과에는 전환 이유와 실제로 답한 모델이 표시돼요.
 
 ### 플랫폼 제약
 
@@ -41,8 +43,9 @@ B의 기본 모델은 Claude Sonnet 5.6, 추론 강도는 `high`, 웹 검색은 
 Mac에서 설치를 마쳤다면 `cross-check/`의 `init.sh`로 Worker를 백그라운드에서 관리해요.
 
 ```sh
-./init.sh         # Claude로 시작
-./init.sh gpt     # GPT로 시작
+./init.sh         # Claude와 GPT를 함께 사용해 자동 전환 활성화
+./init.sh claude  # Claude만 사용
+./init.sh gpt     # GPT만 사용
 ./init.sh status  # 실행 상태와 로그 경로 확인
 ./init.sh stop    # 실행 중인 Worker 종료
 ```

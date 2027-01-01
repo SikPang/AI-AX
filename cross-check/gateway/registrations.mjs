@@ -48,12 +48,12 @@ function isRecord(value) {
     [Object.prototype, null].includes(Object.getPrototypeOf(value));
 }
 
-function parseRegistration(input) {
+function parseRegistration(input, defaultWebSearch) {
   if (!isRecord(input) || !Object.keys(input).every((name) => REGISTRATION_FIELDS.includes(name)) ||
       !Object.hasOwn(input, "question") || !validText(input.question, MAX_QUESTION_BYTES)) {
     return null;
   }
-  const { question, provider = "claude", reasoning_effort = "high", web_search = false } = input;
+  const { question, provider = "claude", reasoning_effort = "high", web_search = defaultWebSearch } = input;
   const { model = modelForProvider(provider) } = input;
   if (!isProviderModel(provider, model) ||
       !REASONING_EFFORTS.includes(reasoning_effort) || typeof web_search !== "boolean") {
@@ -77,28 +77,35 @@ export function createRegistrationService({ db, questionEncryptionKey }) {
   const getRequestKey = () => importedRequestKey ??= importRequestKey(questionEncryptionKey);
   const findRegistration = (id, ownerId) => db.prepare(FIND_REGISTRATION).bind(id, ownerId).first();
 
-  const registered = (row, jobId, receipt, expiresAt) => ({
+  const registered = (row, jobId, receipt, expiresAt, includeOptions) => ({
     status: "registered", test_question_id: row.id, job_id: jobId,
     registration_receipt: receipt, expires_at: new Date(expiresAt).toISOString(),
+    ...(includeOptions && {
+      provider: row.provider, model: row.model, reasoning_effort: row.reasoning_effort,
+      web_search: Boolean(row.web_search),
+    }),
   });
 
   // Answer a repeated request from the stored registration without queueing again.
   // The derived Job ID binds the question even after the Worker erased its text.
-  async function replayRequest(key, ownerId, id, jobId, registration) {
+  async function replayRequest(key, ownerId, id, jobId, registration, requestedWebSearch) {
     const row = await findRegistration(id, ownerId);
     if (!row) return null;
     if (row.expires_at <= row.observed_at) return { status: "test_question_expired" };
-    const { question, provider, model, reasoning_effort, web_search } = registration;
+    const { question, provider, model, reasoning_effort } = registration;
     if (row.job_id !== jobId || row.provider !== provider || row.model !== model ||
-        row.reasoning_effort !== reasoning_effort || Boolean(row.web_search) !== web_search) {
+        row.reasoning_effort !== reasoning_effort ||
+        (requestedWebSearch !== undefined && Boolean(row.web_search) !== requestedWebSearch)) {
       return { status: "request_id_conflict" };
     }
-    return registered(row, jobId, await sealRegistrationReceipt(key, row, jobId, question), row.expires_at);
+    // An omitted option keeps the original setting even after a default changes.
+    return registered(row, jobId, await sealRegistrationReceipt(key, row, jobId, question), row.expires_at, true);
   }
 
   async function registerQuestion(authenticatedUserId, input, { requestId } = {}) {
     if (!isAuthenticatedId(authenticatedUserId)) return { status: "unauthorized" };
-    const registration = parseRegistration(input);
+    const isChatStart = requestId !== undefined;
+    const registration = parseRegistration(input, isChatStart);
     if (!registration) return { status: "invalid_arguments" };
     const { question, provider, model, reasoning_effort, web_search } = registration;
 
@@ -107,11 +114,11 @@ export function createRegistrationService({ db, questionEncryptionKey }) {
       let id = crypto.randomUUID();
       let jobId = crypto.randomUUID();
       let replay = () => null;
-      if (requestId !== undefined) {
+      if (isChatStart) {
         const requestKey = await getRequestKey();
         id = await deriveUuid(requestKey, ["registration", authenticatedUserId, requestId]);
         jobId = await deriveUuid(requestKey, ["job", id, question]);
-        replay = () => replayRequest(key, authenticatedUserId, id, jobId, registration);
+        replay = () => replayRequest(key, authenticatedUserId, id, jobId, registration, input.web_search);
         const repeated = await replay();
         if (repeated) return repeated;
       }
@@ -142,7 +149,7 @@ export function createRegistrationService({ db, questionEncryptionKey }) {
       const job = writes[1].results[0];
       if (!stored && !job) return await replay() ?? { status: "queue_full" };
       if (!stored || job?.job_id !== jobId) return { status: "queue_unavailable" };
-      return registered(row, jobId, receipt, stored.expires_at);
+      return registered(row, jobId, receipt, stored.expires_at, isChatStart);
     } catch {
       return { status: "queue_unavailable" };
     }
@@ -154,12 +161,8 @@ export function createRegistrationService({ db, questionEncryptionKey }) {
     if (!isAuthenticatedId(authenticatedUserId)) return { status: "chat_user_required" };
     if (!isRecord(args)) return { status: "invalid_arguments" };
     const { request_id: requestId, ...input } = args;
-    const registration = parseRegistration(input);
-    if (!registration || !isRequestId(requestId)) return { status: "invalid_arguments" };
-    const result = await registerQuestion(authenticatedUserId, input, { requestId });
-    if (result.status !== "registered") return result;
-    const { provider, model, reasoning_effort, web_search } = registration;
-    return { ...result, provider, model, reasoning_effort, web_search };
+    if (!isRequestId(requestId)) return { status: "invalid_arguments" };
+    return registerQuestion(authenticatedUserId, input, { requestId });
   }
 
   async function verifyRegisteredJob(authenticatedUserId, input, { signal } = {}) {

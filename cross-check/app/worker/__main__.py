@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import logging
 import signal
 import sys
 from contextlib import AsyncExitStack
@@ -14,6 +15,8 @@ from app.providers.claude import ClaudeProvider
 from app.providers.gpt import GPTProvider
 from app.worker.bootstrap import run_worker
 from app.worker.config import WorkerConfig, WorkerConfigError, load_config
+
+logger = logging.getLogger(__name__)
 
 _ENV_HELP = """Environment variables:
   CROSSCHECK_TRUSTED_SITES_HOST       Exact approved chatgpt.site hostname
@@ -32,6 +35,7 @@ class WorkerStartupError(Exception):
 
 async def run(config: WorkerConfig) -> None:
     providers: dict[Provider, ProviderPort] = {}
+    auth_errors: list[str] = []
     async with AsyncExitStack() as resources:
         if Provider.GPT in config.enabled_providers:
             client = await resources.enter_async_context(
@@ -41,17 +45,19 @@ async def run(config: WorkerConfig) -> None:
             try:
                 await auth.get_access_token()
             except AuthError as error:
-                raise WorkerStartupError(
-                    f"GPT authentication failed ({error.code})."
-                ) from None
+                auth_errors.append(f"GPT authentication failed ({error.code}).")
             providers[Provider.GPT] = GPTProvider(client, auth.get_access_token)
 
         if Provider.CLAUDE in config.enabled_providers:
             claude = ClaudeProvider(usage_credits_disabled=True)
             if not await claude.verify_authentication():
-                raise WorkerStartupError("Claude subscription authentication failed.")
+                auth_errors.append("Claude subscription authentication failed.")
             providers[Provider.CLAUDE] = claude
 
+        if len(auth_errors) == len(providers):
+            raise WorkerStartupError(" ".join(auth_errors))
+        for error in auth_errors:
+            logger.warning("%s Fallback remains available.", error)
         await run_worker(config, providers)
 
 

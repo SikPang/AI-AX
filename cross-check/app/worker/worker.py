@@ -10,6 +10,8 @@ from app.domain.enums import JobState, ProviderErrorCode
 from app.domain.models import (
     ClaimedJob,
     JobCompletion,
+    ProviderFallback,
+    ProviderOptions,
     ProviderResult,
     VerifiedJobInput,
 )
@@ -45,7 +47,15 @@ class Worker:
                     raise
                 await asyncio.sleep(max(0, min(0.5, start_by - perf_counter())))
                 await self._check_claim(claimed.job_id, start_by)
-        budget = min(_PROVIDER_BUDGET, deadline - perf_counter() - _RESULT_RESERVE)
+        options = claimed.options
+        alternate = self._orchestrator.fallback_options(options)
+        fallback = None
+        inference_deadline = min(
+            perf_counter() + _PROVIDER_BUDGET, deadline - _RESULT_RESERVE
+        )
+        budget = inference_deadline - perf_counter()
+        if alternate is not None:
+            budget /= 2
         if budget <= 0:
             result = ProviderResult(
                 outcome=ProviderErrorCode.TIMEOUT,
@@ -55,25 +65,46 @@ class Worker:
                 duration_seconds=perf_counter() - started,
             )
         else:
-            result = await self._execute_with_status(
-                VerifiedJobInput(
-                    job_id=claimed.job_id,
-                    question=claimed.question,
-                    context=claimed.context,
-                    options=claimed.options,
-                    timeout_seconds=budget,
-                ),
-                deadline,
-            )
+            result = await self._attempt(claimed, options, budget, deadline)
 
-        requires_stop = result.error_code in (
+        if (
+            alternate is not None
+            and result.error_code is not None
+            and perf_counter() < inference_deadline
+        ):
+            # Confirm ownership again before sending the same original question.
+            try:
+                await self._check_claim(claimed.job_id, deadline)
+            except QueueError as error:
+                if not error.retryable:
+                    raise
+                logger.warning("Could not confirm claim for fallback: %s", error.code)
+                budget = 0
+            else:
+                budget = inference_deadline - perf_counter()
+            if budget > 0:
+                fallback = ProviderFallback(
+                    from_provider=options.provider, reason=result.error_code
+                )
+                options = alternate
+                result = await self._attempt(claimed, options, budget, deadline)
+
+        requires_stop = alternate is None and result.error_code in (
             ProviderErrorCode.AUTHENTICATION_FAILED,
             ProviderErrorCode.BILLING_BLOCKED,
         )
+        completion = JobCompletion(
+            job_id=claimed.job_id,
+            execution_id=uuid4(),
+            options=options,
+            fallback=fallback,
+            result=result,
+            worker_started_at=started_at,
+            worker_finished_at=datetime.now(UTC),
+            worker_elapsed_ms=round((perf_counter() - started) * 1000),
+        )
         try:
-            await self._submit_completion(
-                claimed, result, started, started_at, deadline
-            )
+            await self._submit_completion(completion, deadline)
         except QueueError as error:
             if not requires_stop or not (error.job_scoped or error.retryable):
                 raise
@@ -81,6 +112,24 @@ class Worker:
 
         if requires_stop:
             raise QueueError("provider_access_blocked")
+
+    async def _attempt(
+        self,
+        claimed: ClaimedJob,
+        options: ProviderOptions,
+        budget: float,
+        deadline: float,
+    ) -> ProviderResult:
+        return await self._execute_with_status(
+            VerifiedJobInput(
+                job_id=claimed.job_id,
+                question=claimed.question,
+                context=claimed.context,
+                options=options,
+                timeout_seconds=budget,
+            ),
+            deadline,
+        )
 
     async def _check_claim(self, job_id: UUID, deadline: float) -> None:
         remaining = deadline - perf_counter()
@@ -129,25 +178,8 @@ class Worker:
         return execution.result()
 
     async def _submit_completion(
-        self,
-        claimed: ClaimedJob,
-        result: ProviderResult,
-        started: float,
-        started_at: datetime,
-        deadline: float,
+        self, completion: JobCompletion, deadline: float
     ) -> None:
-        finished = perf_counter()
-        if finished >= deadline:
-            raise QueueError("job_timeout", job_scoped=True)
-        completion = JobCompletion(
-            job_id=claimed.job_id,
-            execution_id=uuid4(),
-            options=claimed.options,
-            result=result,
-            worker_started_at=started_at,
-            worker_finished_at=datetime.now(UTC),
-            worker_elapsed_ms=round((finished - started) * 1000),
-        )
         remaining = deadline - perf_counter()
         if remaining <= 0:
             raise QueueError("job_timeout", job_scoped=True)

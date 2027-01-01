@@ -232,6 +232,9 @@ test("rejects mismatched Provider settings and malformed receipt fields", async 
     { worker_started_at: "2027-02-30T08:00:00.000Z" }, { worker_finished_at: "2027-01-15T08:00:00Z" },
     { result: { status: "usage_limit", answer: ANSWER } }, { result: { status: "unknown" } },
     { result: { ...result, answer: "\uD800" } },
+    { result: { ...result, fallback: { from_provider: "gpt", reason: "timeout" } } },
+    { result: { status: "timeout", fallback: { from_provider: "claude", reason: "usage_limit" } } },
+    { result: { status: "timeout", fallback: { from_provider: "gpt", reason: "unknown" } } },
     { result: { ...result, sources: [{ url: "javascript:fixture", title: "문서", evidence: ["search_result"] }] } },
   ]) {
     await expect(await f.submit({ ...receipt, ...changes }), 400, "invalid_result");

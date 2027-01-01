@@ -10,11 +10,18 @@ import httpx
 import pytest
 
 from app.application.orchestrator import Orchestrator
-from app.domain.enums import Provider
-from app.domain.models import ProviderOptions
+from app.domain.enums import Provider, ProviderErrorCode
+from app.domain.models import (
+    PROVIDER_MODELS,
+    ProviderOptions,
+    WebEvidence,
+    WebSource,
+    WebToolEvent,
+)
 from app.infrastructure.queue import QueueClient
 from app.providers.mock import MockProvider
 from app.register_question import register_question
+from app.worker import worker as worker_module
 from app.worker.worker import Worker
 
 BRIDGE = Path(__file__).resolve().parents[1] / "gateway/tests/worker-e2e.mjs"
@@ -90,18 +97,26 @@ def result_payload(response):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entry", ["chat", "cli"])
 @pytest.mark.parametrize(
-    ("provider", "model", "effort"),
+    ("provider", "model", "effort", "first_failure"),
     [
-        (Provider.GPT, "gpt-6.2-sol", "high"),
-        (Provider.CLAUDE, "claude-sonnet-5-6", "high"),
-        (Provider.GPT, "gpt-6.1-sol", "medium"),
+        (Provider.GPT, "gpt-6.2-sol", "high", None),
+        (Provider.CLAUDE, "claude-sonnet-5-6", "high", None),
+        (Provider.GPT, "gpt-6.1-sol", "medium", None),
+        (Provider.CLAUDE, "claude-sonnet-5-5", "high", ProviderErrorCode.TIMEOUT),
+        (Provider.GPT, "gpt-6.1-sol", "medium", ProviderErrorCode.MODEL_CALL_FAILED),
     ],
 )
 async def test_parallel_registration_through_worker_and_recovery_with_lost_responses(
-    provider, model, effort, entry
+    provider, model, effort, first_failure, entry, monkeypatch
 ):
-    options = ProviderOptions(provider=provider, model=model, reasoning_effort=effort)
+    options = ProviderOptions(
+        provider=provider,
+        model=model,
+        reasoning_effort=effort,
+        web_search=first_failure is not None,
+    )
     jobs = []
+    first_attempts = []
     completions = []
     acknowledgements = []
     provider_started = asyncio.Event()
@@ -116,9 +131,43 @@ async def test_parallel_registration_through_worker_and_recovery_with_lost_respo
             provider_start = perf_counter()
             provider_started.set()
             result = await super().execute(job)
+            if job.options.web_search:
+                result = result.model_copy(
+                    update={
+                        "evidence": WebEvidence(
+                            search_performed=True,
+                            tool_events=(
+                                WebToolEvent(
+                                    tool_name="web_search", status="completed"
+                                ),
+                            ),
+                            sources=(WebSource(url="https://example.org/source"),),
+                        )
+                    }
+                )
             provider_end = perf_counter()
             await allow_completion.wait()
             return result
+
+    class FailingProvider:
+        async def execute(self, job):
+            first_attempts.append(job)
+            if first_failure == ProviderErrorCode.TIMEOUT:
+                await asyncio.Future()
+            raise RuntimeError("synthetic provider failure")
+
+    actual_provider = provider
+    providers = {provider: CountingMockProvider(0.18)}
+    if first_failure:
+        actual_provider = (
+            Provider.GPT if provider == Provider.CLAUDE else Provider.CLAUDE
+        )
+        providers = {
+            provider: FailingProvider(),
+            actual_provider: CountingMockProvider(0.18),
+        }
+        if first_failure == ProviderErrorCode.TIMEOUT:
+            monkeypatch.setattr(worker_module, "_PROVIDER_BUDGET", 1.5)
 
     async with gateway_process() as (secrets, exchange):
         owner = secrets["owner"]
@@ -180,10 +229,10 @@ async def test_parallel_registration_through_worker_and_recovery_with_lost_respo
                 "https://local-test.chatgpt.site",
                 "mocked-sites-gate",
                 secrets["workerToken"],
-                {provider},
+                set(providers),
                 trusted_host="local-test.chatgpt.site",
             )
-            worker = Worker(queue, Orchestrator({provider: CountingMockProvider(0.18)}))
+            worker = Worker(queue, Orchestrator(providers))
             job = await queue.claim()
             assert str(job.job_id) == job_id
             async with asyncio.TaskGroup() as tasks:
@@ -238,7 +287,25 @@ async def test_parallel_registration_through_worker_and_recovery_with_lost_respo
         stored = await exchange({"action": "inspect"})
 
     [executed] = jobs
-    assert executed.options == options
+    if first_failure:
+        [first] = first_attempts
+        assert first.options == options
+        assert first.job_id == executed.job_id and first.question == executed.question
+        assert recovered["fallback"] == {
+            "from_provider": provider,
+            "reason": first_failure,
+        }
+        assert recovered["metadata"]["provider"] == actual_provider
+        assert recovered["metadata"]["web_search"] is True
+        assert executed.options == ProviderOptions(
+            provider=actual_provider,
+            model=PROVIDER_MODELS[actual_provider],
+            reasoning_effort=effort,
+            web_search=True,
+        )
+    else:
+        assert "fallback" not in recovered
+        assert executed.options == options
     assert executed.question == QUESTION
     assert executed.context == ""
     assert DRAFT not in repr(executed)

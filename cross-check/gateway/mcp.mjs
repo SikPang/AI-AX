@@ -72,6 +72,7 @@ const TOOLS = [
       "Start a cross-check. When the user asks a question with CrossCheck, call this first, before answering.",
       "It sends the question to a second model (B) in the background and returns identifiers, not B's answer.",
       "Omit provider, model, reasoning_effort and web_search unless the user asks for a specific setting.",
+      "Web search is enabled by default. Pass web_search: false if the user asks to disable it.",
       "Then, in the same turn, write your own answer and pass it to crosscheck with the returned values.",
       "Do not show the identifiers to the user or ask the user for them.",
     ].join(" "),
@@ -89,7 +90,8 @@ const TOOLS = [
       "start_crosscheck returned them, the same question, an empty context and your answer as initial_answer.",
       "Never invent identifiers; if you have none, call start_crosscheck.",
       "Verify B's answer and sources independently, then answer in the user's language and say whether you kept",
-      "or revised your conclusion. On a tool error, label your answer as not cross-checked.",
+      "or revised your conclusion. If the result has fallback, say why B switched and name the provider that answered.",
+      "On a tool error, label your answer as not cross-checked.",
     ].join(" "),
     inputSchema: {
       type: "object", properties: crosscheckProperties, required: Object.keys(crosscheckProperties),
@@ -102,6 +104,7 @@ const TOOLS = [
     description: [
       "Recover the saved result of a cross-check you started, after crosscheck timed out or its response was lost.",
       "Never call it before your own answer is written; send that answer as initial_answer.",
+      "If a result has fallback, say why B switched and name the provider that answered, if any.",
     ].join(" "),
     inputSchema: {
       type: "object", properties: { test_question_id: registrationId, initial_answer: initialAnswer },

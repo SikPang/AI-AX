@@ -2,17 +2,17 @@
 set +x
 set -euo pipefail
 
-case "${1:-claude}" in
+case "${1:-both}" in
     -h|--help)
-        printf '%s\n' '사용법: ./init.sh [claude|gpt|status|stop]' \
-            '인자 없이 실행하면 Claude Worker를 백그라운드에서 시작해요.'
+        printf '%s\n' '사용법: ./init.sh [both|claude|gpt|status|stop]' \
+            '인자 없이 실행하면 Claude와 GPT를 모두 사용하는 Worker를 백그라운드에서 시작해요.'
         exit 0
         ;;
-    claude|gpt|status|stop) ;;
-    *) printf '%s\n' '사용법: ./init.sh [claude|gpt|status|stop]' >&2; exit 2 ;;
+    both|claude|gpt|status|stop) ;;
+    *) printf '%s\n' '사용법: ./init.sh [both|claude|gpt|status|stop]' >&2; exit 2 ;;
 esac
 if [[ $# -gt 1 ]]; then
-    printf '%s\n' '사용법: ./init.sh [claude|gpt|status|stop]' >&2
+    printf '%s\n' '사용법: ./init.sh [both|claude|gpt|status|stop]' >&2
     exit 2
 fi
 
@@ -22,7 +22,7 @@ if [[ ! -x .venv/bin/python ]]; then
     exit 1
 fi
 
-exec .venv/bin/python - "${1:-claude}" <<'PY'
+exec .venv/bin/python - "${1:-both}" <<'PY'
 import fcntl
 import json
 import os
@@ -74,15 +74,18 @@ def start(provider, state, record_path):
     host = env.get("CROSSCHECK_TRUSTED_SITES_HOST") or "crosscheck-ai-private.royalelm256.chatgpt.site"
     env["CROSSCHECK_TRUSTED_SITES_HOST"] = host
     env["CROSSCHECK_SITES_URL"] = f"https://{host}"
-    env["CROSSCHECK_PROVIDERS"] = provider
-    confirmation = {
+    env["CROSSCHECK_PROVIDERS"] = "claude,gpt" if provider == "both" else provider
+    confirmations = {
         "claude": "CROSSCHECK_CLAUDE_USAGE_CREDITS_DISABLED",
         "gpt": "CROSSCHECK_GPT_PLAN_CREDITS_DISABLED",
-    }[provider]
-    if env.get(confirmation) != "1":
+    }
+    for name in env["CROSSCHECK_PROVIDERS"].split(","):
+        confirmation = confirmations[name]
+        if env.get(confirmation) == "1":
+            continue
         try:
             with open("/dev/tty") as terminal:
-                print(f"{provider} 계정의 추가 유료 사용을 껐으면 y를 입력해 주세요. ", end="", flush=True)
+                print(f"{name} 계정의 추가 유료 사용을 껐으면 y를 입력해 주세요. ", end="", flush=True)
                 agreed = terminal.readline().strip().lower() == "y"
         except OSError:
             agreed = False
