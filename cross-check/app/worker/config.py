@@ -20,18 +20,19 @@ class WorkerConfigError(ValueError):
 
 
 @dataclass(frozen=True)
-class WorkerConfig:
+class WorkerConnection:
     site_url: str
     trusted_sites_host: str
     sites_token: SecretStr
     worker_token: SecretStr
+
+
+@dataclass(frozen=True)
+class WorkerConfig(WorkerConnection):
     enabled_providers: frozenset[Provider]
 
 
-def load_config(env: Mapping[str, str] | None = None) -> WorkerConfig:
-    if env is None:
-        env = os.environ
-
+def load_connection(env: Mapping[str, str]) -> WorkerConnection:
     host = env.get("CROSSCHECK_TRUSTED_SITES_HOST", "")
     try:
         origin = normalize_sites_origin(env.get("CROSSCHECK_SITES_URL", ""), host)
@@ -44,6 +45,16 @@ def load_config(env: Mapping[str, str] | None = None) -> WorkerConfig:
     worker_token = env.get("CROSSCHECK_WORKER_TOKEN", "")
     if not re.fullmatch(r"[0-9a-f]{64}", worker_token):
         raise WorkerConfigError("CROSSCHECK_WORKER_TOKEN is missing or invalid.")
+
+    return WorkerConnection(
+        origin, host, SecretStr(sites_token), SecretStr(worker_token)
+    )
+
+
+def load_config(env: Mapping[str, str] | None = None) -> WorkerConfig:
+    if env is None:
+        env = os.environ
+    connection = load_connection(env)
 
     names = env.get("CROSSCHECK_PROVIDERS", "").split(",")
     try:
@@ -59,9 +70,9 @@ def load_config(env: Mapping[str, str] | None = None) -> WorkerConfig:
             raise WorkerConfigError(f"Set {name}=1 after disabling paid credits.")
 
     return WorkerConfig(
-        site_url=origin,
-        trusted_sites_host=host,
-        sites_token=SecretStr(sites_token),
-        worker_token=SecretStr(worker_token),
+        site_url=connection.site_url,
+        trusted_sites_host=connection.trusted_sites_host,
+        sites_token=connection.sites_token,
+        worker_token=connection.worker_token,
         enabled_providers=providers,
     )

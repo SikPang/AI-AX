@@ -14,7 +14,7 @@ node gateway/scripts/build-sites.mjs
 
 ## 질문하기
 
-1. Mac에서 [Worker](#worker)를 실행해요.
+1. Mac이나 WSL 2에서 [Worker](#worker)를 실행해요.
 2. 새 일반 Chat에서 **CrossCheck** 플러그인을 선택해요(`@CrossCheck`).
 3. 질문을 평소처럼 입력해요.
 4. ChatGPT가 도구 승인을 요청하면 허용해요.
@@ -42,17 +42,44 @@ B는 검색, 추론, 최종 답변 작성까지 최대 20분을 사용할 수 �
 
 ## Worker
 
-Mac에서 설치를 마쳤다면 `cross-check/`의 `init.sh`로 Worker를 백그라운드에서 관리해요.
+### Mac
+
+`cross-check/`의 `init_mac.sh`로 Worker를 백그라운드에서 관리해요.
 
 ```sh
-./init.sh         # Claude와 GPT를 함께 사용해 자동 전환 활성화
-./init.sh claude  # Claude만 사용
-./init.sh gpt     # GPT만 사용
-./init.sh status  # 실행 상태와 로그 경로 확인
-./init.sh stop    # 실행 중인 Worker 종료
+./init_mac.sh setup   # 새 Mac에 Sites 토큰과 이 기기의 Worker 토큰을 저장
+./init_mac.sh login   # 새 Mac에서 Claude와 GPT에 처음 로그인
+./init_mac.sh         # Claude와 GPT를 함께 사용해 자동 전환 활성화
+./init_mac.sh claude  # Claude만 사용
+./init_mac.sh gpt     # GPT만 사용
+./init_mac.sh status  # 실행 상태와 로그 경로 확인
+./init_mac.sh stop    # 실행 중인 Worker 종료
 ```
 
-시작할 때 선택한 계정의 추가 유료 사용을 껐는지 확인하고, 토큰은 기존 macOS 키체인에서 읽어요. 터미널을 닫아도 Worker는 실행돼요. 로그의 기본 경로는 `~/.local/state/crosscheck/worker.log`예요. 실행 중에 Provider를 바꾸려면 먼저 `./init.sh stop`을 실행해요.
+시작할 때 계정의 추가 유료 사용을 껐는지 확인해요. 기존 macOS 키체인에 토큰이 있으면 `setup` 없이도 시작할 수 있어요.
+
+### WSL 2
+
+Ubuntu의 홈 폴더 안에 AI-AX를 클론한 뒤, WSL 터미널의 `cross-check/` 폴더에서 실행해요. `uv`가 설치되어 있어야 해요. 기존 CrossCheck Sites를 사용하는 경우 Worker를 실행하는 데 Node.js는 필요 없어요.
+
+```sh
+uv sync --locked
+./init_wsl.sh setup   # Sites 토큰과 이 기기의 Worker 토큰을 저장
+./init_wsl.sh login   # Claude와 GPT 구독에 처음 로그인할 때 또는 인증이 만료됐을 때
+./init_wsl.sh         # Claude와 GPT를 함께 사용해 자동 전환 활성화
+./init_wsl.sh status  # 실행 상태와 로그 경로 확인
+./init_wsl.sh stop    # 실행 중인 Worker 종료
+```
+
+로그인 안내에 나온 주소를 Windows 브라우저에서 열어요. 한 모델만 쓸 때는 `login claude` 또는 `login gpt`로 인증하고 `./init_wsl.sh claude` 또는 `./init_wsl.sh gpt`로 시작해요.
+
+### 여러 기기에서 실행하기
+
+각 기기에 서로 다른 Worker ID와 Worker 토큰을 [Gateway 설정](../gateway/README.md#mac과-wsl의-운영-접속값)에 등록해요. Sites 서비스 토큰은 같은 사이트에서 공유해요. Mac과 WSL이 동시에 켜져 있으면 대기열에서 질문을 먼저 가져간 Worker 한 대가 처리해요. 실행 중인 작업이 있는 기기를 끄면 다른 기기가 그 작업을 이어받지 않고, 대기열에 새로 들어오는 요청은 켜져 있는 기기가 처리해요.
+
+`setup`은 터미널에서 토큰을 숨겨 입력받고 `~/.local/state/crosscheck/credentials.json`에 소유자만 읽고 쓸 수 있게 저장해요. 시작할 때 환경 변수를 먼저 사용하고, 그다음 저장된 토큰을 읽어요. `setup`을 생략하면 Mac은 기존 키체인을 확인하고, 저장된 값이 없으면 터미널에서 직접 입력받아요. 각 기기에서 Claude와 GPT 로그인은 별도로 해요.
+
+Worker 로그의 기본 경로는 `~/.local/state/crosscheck/worker.log`예요. 실행 중에 모델을 바꾸려면 해당 스크립트의 `stop`을 먼저 실행해요. WSL이 종료되면 Worker도 종료돼요.
 
 ### 직접 실행
 
