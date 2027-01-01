@@ -525,6 +525,42 @@ async def test_web_search_only_can_use_a_non_python_source(job):
     ]
 
 
+@pytest.mark.parametrize("retry_searches", [True, False])
+async def test_sdk_job_retries_once_when_claude_skips_web_search(
+    monkeypatch, tmp_path, job, isolated_profile, retry_searches
+):
+    install_auth_process(monkeypatch)
+    job = web_job(job)
+    attempts = []
+
+    async def sdk_messages(request, options):
+        assert request == job
+        attempts.append(options)
+        yield init(web=True, cwd=str(tmp_path))
+        if len(attempts) == 2 and retry_searches:
+            for message in search_pair():
+                yield message
+        else:
+            yield AssistantMessage([TextBlock("answer without search")], MODEL)
+        yield complete()
+
+    monkeypatch.setattr(runtime, "_stream_sdk_messages", sdk_messages)
+    reply = await runtime.execute_sdk_job(
+        job, tmp_path / "bundled-cli", tmp_path, usage_credits_disabled=True
+    )
+
+    first, retry = attempts
+    assert retry.system_prompt != first.system_prompt
+    assert retry == replace(first, system_prompt=retry.system_prompt)
+    if retry_searches:
+        assert reply.result.outcome == "b_complete"
+        assert reply.result.evidence.search_performed
+        assert reply.result.evidence.sources[0].url == SEARCH_URL
+    else:
+        assert reply.result.error_code == ProviderErrorCode.WEB_SEARCH_FAILED
+        assert reply.result.answer is None
+
+
 @pytest.mark.parametrize(
     "messages",
     [

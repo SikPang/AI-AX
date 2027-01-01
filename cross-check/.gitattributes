@@ -1,2 +1,3 @@
 init_mac.sh text eol=lf
 init_wsl.sh text eol=lf
+scripts/launch_worker.sh text eol=lf

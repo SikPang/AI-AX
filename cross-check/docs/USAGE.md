@@ -2,7 +2,7 @@
 
 ## 설치
 
-`cross-check/` 디렉터리에서 실행해요. Python 3.12가 설치되어 있다면 첫 번째 명령어는 생략해도 돼요.
+개발과 Gateway 빌드에 필요한 환경은 `cross-check/` 디렉터리에서 준비해요. 호환되는 Python 3.12가 이미 있으면 `uv python install 3.12`는 생략해도 돼요. Worker만 사용하는 경우에는 [Worker 실행 방법](#worker)을 따라요.
 
 ```sh
 uv python install 3.12
@@ -42,6 +42,8 @@ B는 검색, 추론, 최종 답변 작성까지 최대 20분을 사용할 수 �
 
 ## Worker
 
+Mac과 WSL 2 실행 스크립트가 필요할 때 `uv`와 Python 3.12를 설치하고, `uv.lock`에 지정된 Worker 의존성을 `.venv`에 준비해요.
+
 ### Mac
 
 `cross-check/`의 `init_mac.sh`로 Worker를 백그라운드에서 관리해요.
@@ -60,10 +62,9 @@ B는 검색, 추론, 최종 답변 작성까지 최대 20분을 사용할 수 �
 
 ### WSL 2
 
-Ubuntu의 홈 폴더 안에 AI-AX를 클론한 뒤, WSL 터미널의 `cross-check/` 폴더에서 실행해요. `uv`가 설치되어 있어야 해요. 기존 CrossCheck Sites를 사용하는 경우 Worker를 실행하는 데 Node.js는 필요 없어요.
+Ubuntu의 홈 폴더 안에 AI-AX를 클론한 뒤, WSL 터미널의 `cross-check/` 폴더에서 실행해요. 기존 CrossCheck Sites를 사용하는 경우 Worker를 실행하는 데 Node.js는 필요 없어요.
 
 ```sh
-uv sync --locked
 ./init_wsl.sh setup   # Sites 토큰과 이 기기의 Worker 토큰을 저장
 ./init_wsl.sh login   # Claude와 GPT 구독에 처음 로그인할 때 또는 인증이 만료됐을 때
 ./init_wsl.sh         # Claude와 GPT를 함께 사용해 자동 전환 활성화
