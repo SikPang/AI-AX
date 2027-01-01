@@ -38,6 +38,7 @@ B의 답변을 읽는 두 도구는 A의 `initial_answer`가 필요해요. 없�
 | `CROSSCHECK_REGISTRATION_OWNER_ID` | 등록 토큰에 연결된 소유자 ID. 정식 Sites에서는 검증한 사이트 범위의 소유자 지문 |
 | `CROSSCHECK_VERIFIED_SITES_ORIGIN` | 소유자 신원과 MCP 진입 경계를 검증한 소유자 전용 Site의 정확한 HTTPS Origin |
 | `CROSSCHECK_WORKER_CREDENTIALS` | Worker별 `{token, id, ownerIds}` 항목을 담은 JSON 배열. 각 토큰은 등록 토큰과 같은 형식으로 발급하고, Worker ID와 토큰은 각각 고유해야 해요. |
+| `CROSSCHECK_DEVICE_WORKER_<기기명>` | 추가 기기 한 대의 `{token, id, ownerIds}` JSON 객체. 예를 들어 `CROSSCHECK_DEVICE_WORKER_WSL_LAPTOP`을 별도 비밀값으로 등록해요. |
 | `CROSSCHECK_QUESTION_ENCRYPTION_KEY` | 질문 암호화용 Base64 키. 디코딩한 길이는 32바이트예요. |
 | `CROSSCHECK_RESULT_ENCRYPTION_KEY` | 결과 암호화용 Base64 키. 질문용 키와 별도로 발급한 32바이트 키를 사용해요. |
 
@@ -90,7 +91,7 @@ node --test gateway/tests/build-sites.test.mjs
 
 운영 접속 확인에서는 Sites 서비스 토큰, 등록 토큰, Worker 토큰을 별도 macOS 로그인 키체인 항목에 저장했어요. 항목의 계정 이름은 `crosscheck-ai`, 서비스 이름은 `<정식 호스트>/crosscheck/site`, `<정식 호스트>/crosscheck/registration`, `<정식 호스트>/crosscheck/worker`예요. 암호화 키는 Sites 비밀값에 보관해요.
 
-추가 Mac과 WSL Worker도 기존 사이트에 연결해요. `CROSSCHECK_WORKER_CREDENTIALS` 배열의 기존 항목을 보존하고 각 기기에 고유한 `id`(예: `mac-laptop`, `wsl-laptop`, `spare-laptop`)와 `token`을 추가해요. 모든 기기가 같은 소유자의 질문을 처리한다면 각 항목에 같은 `ownerIds`를 지정해요. Worker 토큰은 기기당 32바이트 난수를 소문자 16진수로 인코딩해요. 각 기기의 `setup`에서 공통 Sites 서비스 토큰과 해당 기기의 Worker 토큰을 사용해요. [여러 기기 실행 방법](../docs/USAGE.md#여러-기기에서-실행하기)
+추가 Mac과 WSL Worker도 기존 사이트에 연결해요. 새 기기마다 `CROSSCHECK_DEVICE_WORKER_<기기명>` 비밀값에 고유한 `id`와 `token`을 등록해요. 기존 `CROSSCHECK_WORKER_CREDENTIALS` 배열도 함께 사용하며, 모든 설정에서 Worker ID와 토큰이 고유해야 해요. 모든 기기가 같은 소유자의 질문을 처리한다면 각 기기에 같은 `ownerIds`를 지정해요. Worker 토큰은 기기당 32바이트 난수를 소문자 16진수로 인코딩해요. 각 기기의 `setup`에서 공통 Sites 서비스 토큰과 해당 기기의 Worker 토큰을 사용해요. [여러 기기 실행 방법](../docs/USAGE.md#여러-기기에서-실행하기)
 
 새 일반 Chat에서 **플러그인 → Personal → Created by you**를 열고 정식 **CrossCheck**를 선택해요. 필요하면 Connect를 누른 뒤 새 Chat에서 정식 플러그인을 첨부해요. 운영 신원이 연결되기 전에는 승인된 조회 확인에만 사용하고, 모델 실행과 Worker 시작은 별도 승인 후 진행해요.
 

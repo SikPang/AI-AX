@@ -259,6 +259,33 @@ test("registration, Worker and Chat identities are isolated and fail closed", TI
   }), 401, "unauthorized");
 });
 
+test("separate device secrets share the queue and cannot reuse Worker credentials", TIME_LIMIT, async (t) => {
+  const f = fixture(t);
+  const device = { token: token(), id: "wsl-laptop", ownerIds: [OWNER] };
+  const name = "CROSSCHECK_DEVICE_WORKER_WSL_LAPTOP";
+  const bindings = { ...f.env, [name]: JSON.stringify(device) };
+  const poll = (worker, configured = bindings) => f.send(CLAIM, {}, {
+    headers: { "x-crosscheck-worker-token": worker.token, "x-crosscheck-gpt-enabled": "1" },
+    bindings: configured,
+  });
+  const id = await f.register();
+  const workers = [f.workers[0], device];
+  const responses = await Promise.all(workers.map((worker) => poll(worker)));
+  assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 204]);
+  const winner = workers[responses.findIndex(({ status }) => status === 200)];
+  assert.equal(storedJob(f, id).claim_worker_id, winner.id);
+  assert.equal(f.countJobs(), 1);
+
+  for (const changed of [
+    { ...device, id: f.workers[0].id },
+    { ...device, token: f.workers[0].token },
+    { ...device, token: f.registerToken },
+    { ...device, ownerIds: [] },
+  ]) {
+    await status(await poll(f.workers[0], { ...bindings, [name]: JSON.stringify(changed) }), 401, "unauthorized");
+  }
+});
+
 test("MCP negotiation, routing and request validation keep the queue private", TIME_LIMIT, async (t) => {
   const f = fixture(t, { allowedMcpOrigins: ["https://client.invalid"] });
 

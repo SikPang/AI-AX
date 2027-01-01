@@ -2,6 +2,7 @@ import { isAuthenticatedId, isScopedWorker } from "./contracts.mjs";
 import { parseStrictJson } from "./strict-json.mjs";
 
 const encoder = new TextEncoder();
+const DEVICE_WORKER_PREFIX = "CROSSCHECK_DEVICE_WORKER_";
 
 function validToken(token) {
   return typeof token === "string" && token.length === 64 && /^[0-9a-f]+$/.test(token);
@@ -19,8 +20,11 @@ async function matchesToken(presented, expected) {
 
 function workerCredentials(env) {
   const configured = env.CROSSCHECK_WORKER_CREDENTIALS;
-  const workers = configured === undefined ? [] : parseStrictJson(configured);
-  if (!Array.isArray(workers)) return null;
+  const existing = configured === undefined ? [] : parseStrictJson(configured);
+  if (!Array.isArray(existing)) return null;
+  const devices = Object.keys(env).filter((name) => name.startsWith(DEVICE_WORKER_PREFIX))
+    .map((name) => parseStrictJson(env[name]));
+  const workers = [...existing, ...devices];
 
   const tokens = new Set([env.CROSSCHECK_REGISTRATION_TOKEN]);
   const ids = new Set();
