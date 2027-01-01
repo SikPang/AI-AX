@@ -8,6 +8,8 @@ from app.application.orchestrator import Orchestrator
 from app.application.ports import QueueError, QueuePort
 from app.domain.enums import JobState, ProviderErrorCode
 from app.domain.models import (
+    MAX_B_EXECUTION_SECONDS,
+    RESULT_DELIVERY_SECONDS,
     ClaimedJob,
     JobCompletion,
     ProviderFallback,
@@ -17,8 +19,8 @@ from app.domain.models import (
 )
 
 logger = logging.getLogger(__name__)
-_PROVIDER_BUDGET = 90.0
-_RESULT_RESERVE = 15.0
+_PROVIDER_BUDGET = MAX_B_EXECUTION_SECONDS
+_RESULT_RESERVE = RESULT_DELIVERY_SECONDS
 _DEADLINE_MARGIN = 1.0
 _STATUS_POLL_SECONDS = 2.0
 

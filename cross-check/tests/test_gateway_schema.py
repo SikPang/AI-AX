@@ -141,7 +141,7 @@ def test_gateway_schema_has_only_registered_input_jobs_and_results(db):
     assert not db.execute("PRAGMA foreign_key_check").fetchall()
 
 
-def test_model_migration_preserves_existing_queue_and_completion_rows():
+def test_model_and_budget_migrations_preserve_existing_queue_and_completion_rows():
     with closing(connect(":memory:")) as db:
         for name in ("0001_initial", "0002_terminal_deadlines"):
             db.executescript((MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8"))
@@ -168,11 +168,11 @@ def test_model_migration_preserves_existing_queue_and_completion_rows():
             ]
 
         previous = snapshot()
-        migration = (MIGRATIONS / "0003_model_defaults.sql").read_text(encoding="utf-8")
-        db.executescript("BEGIN;\n" + migration + "\nCOMMIT;")
-
-        assert snapshot() == previous
-        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        for name in ("0003_model_defaults", "0004_execution_budget"):
+            migration = (MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8")
+            db.executescript("BEGIN;\n" + migration + "\nCOMMIT;")
+            assert snapshot() == previous
+            assert not db.execute("PRAGMA foreign_key_check").fetchall()
         with pytest.raises(sqlite3.IntegrityError, match="remove the job"):
             db.execute(
                 "DELETE FROM job_results WHERE execution_id = ?",
@@ -266,7 +266,7 @@ def test_registration_metadata_immutable_and_cannot_be_replaced(db):
         ({"queued_at": NOW + 900_000}, "active registration"),
         ({"queued_at": NOW - 1}, "active registration"),
         ({"claim_by": NOW + 12_001}, "CHECK constraint failed"),
-        ({"deadline_at": NOW + 117_001}, "CHECK constraint failed"),
+        ({"deadline_at": NOW + 1_227_001}, "CHECK constraint failed"),
     ],
 )
 def test_job_requires_matching_active_registration_and_bounded_deadline(
@@ -391,7 +391,7 @@ def test_wire_result_outcome_is_separate_from_completed_state(db, outcome):
         {"worker_started_at": "2027-02-30T08:00:00.000Z"},
         {"worker_finished_at": "2027-01-15T08:00:00Z"},
         {"worker_elapsed_ms": -1},
-        {"worker_elapsed_ms": 150_001},
+        {"worker_elapsed_ms": 1_227_001},
     ],
 )
 def test_invalid_or_late_receipt_does_not_mark_job_completed(db, changes):

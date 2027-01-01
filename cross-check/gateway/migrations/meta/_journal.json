@@ -22,6 +22,13 @@
       "when": 1798729200000,
       "tag": "0003_model_defaults",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1798772400000,
+      "tag": "0004_execution_budget",
+      "breakpoints": true
     }
   ]
 }

@@ -1,10 +1,9 @@
-import { MAX_RESULT_BYTES, PROVIDERS, isWireUuid, modelForProvider, validText } from "./contracts.mjs";
+import { MAX_B_EXECUTION_MS, MAX_CLAIM_MS, MAX_RESULT_BYTES, PROVIDERS, isWireUuid, modelForProvider, validText } from "./contracts.mjs";
 import { readJson } from "./http.mjs";
 
 const MAX_REQUEST_BYTES = 128 * 1024;
 const MAX_WEB_CALLS = 16;
 const MAX_SOURCES = 24;
-const MAX_WORKER_ELAPSED_MS = 150_000;
 const UTC_MILLISECONDS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const RECEIPT_FIELDS = [
   "job_id", "execution_id", "kind", "result", "worker_started_at", "worker_finished_at", "worker_elapsed_ms",
@@ -81,7 +80,7 @@ function validMetadata(metadata) {
     validWebEvidence(web_evidence, web_calls, web_search) &&
     (output_tokens === null || (Number.isSafeInteger(output_tokens) && output_tokens >= 0)) &&
     (provider_elapsed_seconds === null || (Number.isFinite(provider_elapsed_seconds) &&
-      provider_elapsed_seconds >= 0 && provider_elapsed_seconds <= MAX_WORKER_ELAPSED_MS / 1000)) &&
+      provider_elapsed_seconds >= 0 && provider_elapsed_seconds <= MAX_B_EXECUTION_MS / 1000)) &&
     Array.isArray(input_fields) && input_fields.length === 2 && input_fields[0] === "question" &&
     input_fields[1] === "context" && metadata.new_request === true;
 }
@@ -124,7 +123,7 @@ export async function readCompletion(request) {
       !isWireUuid(receipt.job_id) || !isWireUuid(receipt.execution_id) ||
       !validTime(receipt.worker_started_at) || !validTime(receipt.worker_finished_at) ||
       !Number.isInteger(receipt.worker_elapsed_ms) || receipt.worker_elapsed_ms < 0 ||
-      receipt.worker_elapsed_ms > MAX_WORKER_ELAPSED_MS) {
+      receipt.worker_elapsed_ms > MAX_CLAIM_MS) {
     return { error: 400 };
   }
   if (!validResult(receipt.result)) return { error: 400 };

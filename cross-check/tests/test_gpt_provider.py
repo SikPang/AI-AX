@@ -110,7 +110,7 @@ class TrackingStream(httpx.AsyncByteStream):
 
 async def test_requests_preserve_original_input_options_and_isolation() -> None:
     jobs = [
-        make_job(web_search=True),
+        make_job(web_search=True).model_copy(update={"timeout_seconds": 1200.0}),
         make_job(question="다른 합성 질문", effort=ReasoningEffort.LOW),
     ]
     payloads = []
@@ -126,6 +126,9 @@ async def test_requests_preserve_original_input_options_and_isolation() -> None:
             "Bearer synthetic-first" if not payloads else "Bearer synthetic-second"
         )
         assert request.headers["Accept"] == "text/event-stream"
+        assert (
+            request.extensions["timeout"]["read"] == jobs[len(payloads)].timeout_seconds
+        )
         assert "cookie" not in request.headers
         assert "x-client-session" not in request.headers
         payloads.append(json.loads(request.content))

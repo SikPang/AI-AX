@@ -12,6 +12,7 @@ const CAPABILITIES = { tools: {} };
 const NO_CACHE = { ttlMs: 0, cacheScope: "private" };
 const MAX_MCP_BYTES = 256 * 1024;
 const SUCCESS_STATUSES = new Set(["registered", "b_complete"]);
+const PENDING_STATUSES = new Set(["queued", "claimed", "mcp_wait_timeout"]);
 // Keep the first 512 characters self-contained; ChatGPT may only rely on those.
 const INSTRUCTIONS = [
   "CrossCheck compares your answer with an independent one (B). For each question, in one turn:",
@@ -91,6 +92,8 @@ const TOOLS = [
       "Never invent identifiers; if you have none, call start_crosscheck.",
       "Verify B's answer and sources independently, then answer in the user's language and say whether you kept",
       "or revised your conclusion. If the result has fallback, say why B switched and name the provider that answered.",
+      "If waiting ends before B finishes, the Job continues. Use get_crosscheck_result with the original ID and draft.",
+      "If it is still pending, tell the user it is running and offer to check the result in this chat.",
       "On a tool error, label your answer as not cross-checked.",
     ].join(" "),
     inputSchema: {
@@ -104,6 +107,7 @@ const TOOLS = [
     description: [
       "Recover the saved result of a cross-check you started, after crosscheck timed out or its response was lost.",
       "Never call it before your own answer is written; send that answer as initial_answer.",
+      "If the result is queued or claimed, report that it is still running. Reuse the same ID for later checks.",
       "If a result has fallback, say why B switched and name the provider that answered, if any.",
     ].join(" "),
     inputSchema: {
@@ -123,9 +127,10 @@ function error(id, code, message, status, data) {
 }
 
 function toolResult(payload, modern) {
+  const pending = payload.job_id && PENDING_STATUSES.has(payload.status);
   return {
     ...(modern ? { resultType: "complete" } : {}),
-    ...(SUCCESS_STATUSES.has(payload.status) ? {} : { isError: true }),
+    ...(SUCCESS_STATUSES.has(payload.status) || pending ? {} : { isError: true }),
     structuredContent: payload,
     content: [{ type: "text", text: JSON.stringify(payload) }],
   };

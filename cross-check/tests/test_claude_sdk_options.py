@@ -40,21 +40,15 @@ def test_build_sdk_options_disables_tools_when_web_search_is_off(
     assert options.max_turns == 1
 
 
-def test_build_sdk_options_limits_web_tools_to_the_poc_policy(tmp_path: Path) -> None:
+def test_build_sdk_options_enables_only_web_search(tmp_path: Path) -> None:
     options = build_sdk_options(
         make_claude_job(True, ReasoningEffort.HIGH),
         tmp_path / "claude",
         tmp_path / "work",
     )
 
-    assert options.tools == ["WebSearch", "WebFetch"]
-    assert options.allowed_tools == [
-        "WebSearch",
-        "WebFetch(domain:www.python.org)",
-        "WebFetch(domain:docs.python.org)",
-        "WebFetch(domain:peps.python.org)",
-    ]
-    assert options.disallowed_tools == ["mcp__*"]
+    assert options.tools == options.allowed_tools == ["WebSearch"]
+    assert options.disallowed_tools == ["WebFetch", "mcp__*"]
     assert options.max_turns == 4
 
 

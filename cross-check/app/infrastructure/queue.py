@@ -8,6 +8,8 @@ import httpx
 from app.application.ports import QueueError
 from app.domain.enums import JobState, Provider
 from app.domain.models import (
+    MAX_B_EXECUTION_SECONDS,
+    MAX_CLAIM_SECONDS,
     ClaimedJob,
     JobCompletion,
     ProviderOptions,
@@ -35,7 +37,6 @@ _MAX_CLAIM_BYTES = 64 * 1024
 _MAX_ACK_BYTES = 4 * 1024
 _MAX_RESULT_BYTES = 120 * 1024
 _MAX_RECEIPT_BYTES = 128 * 1024
-_MAX_CROSSCHECK_SECONDS = 117  # 12 s pickup + 90 s execution + 15 s return.
 _MAX_SOURCES = 24
 _MAX_WEB_CALLS = 16
 _MAX_SAFE_JSON_INTEGER = 2**53 - 1
@@ -144,7 +145,7 @@ class QueueClient:
             )
             if (
                 job.options.provider not in self._enabled_providers
-                or job.seconds_remaining > _MAX_CROSSCHECK_SECONDS
+                or job.seconds_remaining > MAX_CLAIM_SECONDS
                 or not job.question.strip(SITES_WHITESPACE)
             ):
                 raise ValueError
@@ -343,7 +344,7 @@ def serialize_sites_result(completion: JobCompletion) -> dict[str, object]:
         output_tokens = None
     # Millisecond precision keeps the compact size check in sync with JSON.stringify.
     elapsed: float | int | None = None
-    if result.duration_seconds <= 150:
+    if result.duration_seconds <= MAX_B_EXECUTION_SECONDS:
         duration = round(result.duration_seconds, 3)
         elapsed = int(duration) if duration.is_integer() else duration
     payload = {

@@ -411,7 +411,7 @@ async def test_worker_cancellation_reaps_active_provider_without_result():
     [
         {"initial_answer": "A draft"},
         {"job_id": "12345678123412341234123456789123"},
-        {"seconds_remaining": 117.001},
+        {"seconds_remaining": 1227.001},
         {"seconds_remaining": True},
         {"seconds_remaining": "90"},
         {"seconds_remaining": -1},
@@ -650,10 +650,12 @@ def test_result_size_matches_compact_utf8_and_escapes(receipt):
     assert serialize_sites_result(blank_to_poc) == {"status": "incomplete_response"}
 
 
-def test_completion_model_rejects_elapsed_time_rejected_by_poc(receipt):
-    assert JobCompletion.model_validate({**dict(receipt), "worker_elapsed_ms": 150_000})
+def test_completion_model_enforces_the_new_job_window(receipt):
+    assert JobCompletion.model_validate(
+        {**dict(receipt), "worker_elapsed_ms": 1_227_000}
+    )
     with pytest.raises(ValidationError, match="worker_elapsed_ms"):
-        JobCompletion.model_validate({**dict(receipt), "worker_elapsed_ms": 150_001})
+        JobCompletion.model_validate({**dict(receipt), "worker_elapsed_ms": 1_227_001})
 
 
 @pytest.mark.asyncio

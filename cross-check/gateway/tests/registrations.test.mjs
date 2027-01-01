@@ -175,7 +175,7 @@ test("verifies the exact question and options after claim erases the original ci
   assert.equal(f.count(), 2);
   const job = f.jobFor(receipt.job_id);
   assert.equal(job.claim_by - job.queued_at, 12_000);
-  assert.equal(job.deadline_at - job.queued_at, 117_000);
+  assert.equal(job.deadline_at - job.queued_at, 1_227_000);
   assert.ok(f.calls.every(({ args }) => !args.includes(DRAFT) && !args.includes(QUESTION) && !args.includes(receipt.registration_receipt)));
   f.clock.now = job.deadline_at + 86_400_000;
   assert.deepEqual(await f.service.verifyRegisteredJob(OWNER, valid), { status: "test_question_expired" });

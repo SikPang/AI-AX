@@ -113,7 +113,7 @@ test("returns exactly the Day 7 JSON with verbatim text and the DB-clock deliver
   assert.equal(response.headers.get("content-type"), "application/json");
   assert.deepEqual(await response.json(), {
     job_id: queued.id, kind: "crosscheck", input: { question: QUESTION, context: "", ...CLAUDE },
-    seconds_remaining: 116.65,
+    seconds_remaining: 1226.65,
   });
   const job = f.job(queued.id);
   assert.equal(job.state, "claimed");

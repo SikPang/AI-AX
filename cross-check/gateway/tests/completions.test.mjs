@@ -228,7 +228,7 @@ test("rejects mismatched Provider settings and malformed receipt fields", async 
   }
   for (const changes of [
     { kind: "echo" }, { job_id: "invalid" }, { execution_id: `${receipt.execution_id}\n` },
-    { claim_id: f.job(id).claim_id }, { worker_elapsed_ms: 150_001 }, { worker_elapsed_ms: -1 },
+    { claim_id: f.job(id).claim_id }, { worker_elapsed_ms: 1_227_001 }, { worker_elapsed_ms: -1 },
     { worker_started_at: "2027-02-30T08:00:00.000Z" }, { worker_finished_at: "2027-01-15T08:00:00Z" },
     { result: { status: "usage_limit", answer: ANSWER } }, { result: { status: "unknown" } },
     { result: { ...result, answer: "\uD800" } },

@@ -58,7 +58,6 @@ class ClaudeDiagnostic(StrEnum):
     UNEXPECTED_TOOL_RESULT = "unexpected_tool_result"
     UNEXPECTED_SERVER_TOOL = "unexpected_server_tool"
     INVALID_TOOL_USE = "invalid_tool_use"
-    BLOCKED_WEB_TARGET = "blocked_web_target"
     TOOL_PERMISSION_DENIED = "tool_permission_denied"
     WEB_TOOL_REPORTED_ERROR = "web_tool_reported_error"
     WEB_EVIDENCE_INCOMPLETE = "web_evidence_incomplete"

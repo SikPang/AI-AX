@@ -74,7 +74,7 @@ node gateway/scripts/build-sites.mjs
 node --test gateway/tests/build-sites.test.mjs
 ```
 
-`gateway/dist/server/index.js`는 Worker ESM 진입점이에요. `gateway/dist/.openai/hosting.json`은 MCP와 `DB` 바인딩을 선언해요. `gateway/dist/.openai/drizzle/`에는 정식 SQL과 적용 순서를 담은 저널이 포함돼요. `0001_initial`은 테이블·인덱스·Trigger를 만들고, `0002_terminal_deadlines`는 종료 기한을 검사하는 Trigger를 추가해요. `0003_model_defaults`는 등록·Job·실행 결과를 보존하면서 허용 모델을 확장해요. 각 Trigger 본문은 하나의 SQLite 문으로 패키징해요. [Drizzle SQL 구분자 문서](https://orm.drizzle.team/docs/drizzle-config-file#breakpoints)
+`gateway/dist/server/index.js`는 Worker ESM 진입점이에요. `gateway/dist/.openai/hosting.json`은 MCP와 `DB` 바인딩을 선언해요. `gateway/dist/.openai/drizzle/`에는 정식 SQL과 적용 순서를 담은 저널이 포함돼요. `0001_initial`은 테이블·인덱스·Trigger를 만들고, `0002_terminal_deadlines`는 종료 기한을 검사하는 Trigger를 추가해요. `0003_model_defaults`는 허용 모델을 확장해요. `0004_execution_budget`은 기존 데이터와 기한을 보존하면서 새 Job의 실행 상한을 늘려요. 각 Trigger 본문은 하나의 SQLite 문으로 패키징해요. [Drizzle SQL 구분자 문서](https://orm.drizzle.team/docs/drizzle-config-file#breakpoints)
 
 공용 Git 소스의 매니페스트에는 Site ID를 포함하지 않아요. 비공개 배포에는 `gateway/`를 별도 Site 소스 루트로 사용하고 그 Site의 `project_id`를 Site 전용 `.openai/hosting.json`에 설정한 뒤 빌드해요. 정식 Site의 D1 바인딩과 마이그레이션 대상이 맞는지 확인한 뒤 Sites 게시 경로로 적용해요. 정식 Site에는 별도의 비밀 바인딩과 D1을 준비해요. PoC 마이그레이션 이력은 [Git 이력](https://github.com/SikPang/AI-AX/blob/37c5a5de8ac44a347efaaba67f040b82f589a2ca/cross-check/poc/sites-mcp/drizzle/0001_crosscheck_jobs.sql)에 남아 있어요.
 
@@ -96,7 +96,7 @@ node --test gateway/tests/build-sites.test.mjs
 
 `crosscheck`는 소유권과 등록 영수증으로 원문·옵션을 검증하고, 이미 생성된 B Job을 기다려요. 영수증은 질문 키로 인증한 값이며 등록 ID·소유자·Job ID·원문·옵션에 묶여 있어요. Worker가 원문 암호문을 지운 뒤에도 검증할 수 있어요. A의 초안은 MCP 입력 검증에만 써요. 같은 MCP 요청을 반복해도 조회만 실행되며 재청구나 재추론을 시작하지 않아요.
 
-대기 상한은 117초이며, 플랫폼의 Chat 요청 한도는 아직 확인되지 않았어요. 요청에 취소 신호가 전달되면 새 조회를 멈추고 대기 타이머를 정리해요. 인증 이후 MCP 대기 한도를 넘기면 `mcp_wait_timeout`을 반환해요. 서버가 실제로 청구 기한 또는 실행 기한을 넘긴 Job을 확인했을 때는 각각 `worker_unavailable` 또는 `worker_timeout`을 반환해요. 이미 시작한 DB 작업, Job 실행 및 결과 보존은 각각의 서비스와 기한을 따라가요. [D1 바인딩의 타임아웃과 취소](https://developers.cloudflare.com/d1/worker-api/d1-database/)
+한 번의 MCP 호출은 최대 117초를 기다리고, B는 검색부터 최종 답변까지 최대 20분을 사용할 수 있어요. MCP 대기가 먼저 끝나면 `mcp_wait_timeout`을 반환하고, `get_crosscheck_result`에서 같은 Job의 진행 상황이나 결과를 조회할 수 있어요. 요청에 취소 신호가 전달되면 MCP 조회를 멈추고, Worker는 등록된 Job을 계속 실행해요. 서버가 청구 기한이나 실행 기한을 넘긴 Job을 확인하면 각각 `worker_unavailable` 또는 `worker_timeout`을 반환해요. [D1 바인딩의 타임아웃과 취소](https://developers.cloudflare.com/d1/worker-api/d1-database/)
 
 같은 등록으로 다시 `crosscheck`를 호출해도 같은 Job을 조회해요. 완료 응답 유실이나 대기 종료 후에는 같은 등록 ID와 최초 답변으로 `get_crosscheck_result`를 호출해요. 소유자가 결과 보존 기간 안에 조회하면 원래 Job·Execution ID와 완료 결과를 같은 MCP 형식으로 받아요.
 
@@ -115,7 +115,7 @@ node --test gateway/tests/build-sites.test.mjs
 
 Worker는 Provider를 호출하기 전에 Claim을 확인하고 실행 중에는 2초 간격으로 확인해요. 각 상태 요청에는 최대 2초와 남은 Job 예산 중 작은 값을 적용해요. 첫 확인이 일시적으로 실패하면 한 번 재시도하고, 확인할 수 없으면 실행을 시작하지 않아요. 실행 중 일시적인 상태 조회 장애는 다음 확인으로 넘기고, 확정된 종료 상태나 권한 오류를 받으면 로컬 실행을 중단해요. Orchestrator와 Provider가 로컬 I/O 및 하위 프로세스 정리를 마친 뒤 다음 Job을 받을 수 있어요. 로컬 정리만으로 Provider 서버의 추론이 중단됐는지는 확인할 수 없어요.
 
-Claude와 GPT를 모두 사용하는 Worker는 첫 모델에 남은 추론 시간의 절반(최대 45초)을 배정해요. 모델 오류나 시간 초과 뒤 Claim을 다시 확인하고, 같은 Job에서 다른 Provider의 기본 모델로 한 번 전환해요. 결과의 `fallback` 필드에 최초 Provider와 오류 코드가 담겨요. Gateway는 성공 결과의 실제 모델이 다른 Provider의 기본 모델이고, 웹 검색과 추론 강도가 등록값과 일치하는지 확인해요.
+Claude와 GPT를 모두 사용하는 Worker는 첫 모델에 남은 추론 시간의 절반(최대 10분)을 배정해요. 모델 오류나 시간 초과 뒤 Claim을 다시 확인하고, 같은 Job에서 다른 Provider의 기본 모델로 한 번 전환해요. 결과의 `fallback` 필드에 최초 Provider와 오류 코드가 담겨요. Gateway는 성공 결과의 실제 모델이 다른 Provider의 기본 모델이고, 웹 검색과 추론 강도가 등록값과 일치하는지 확인해요.
 
 ## 만료 데이터 정리
 

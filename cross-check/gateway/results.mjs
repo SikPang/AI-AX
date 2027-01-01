@@ -36,7 +36,10 @@ function resultStatus(job) {
     case "queued":
       return { status: job.observed_at < job.claim_by ? "queued" : "worker_unavailable", ...jobTimes(job) };
     case "claimed":
-      return { status: job.observed_at < job.deadline_at ? "claimed" : "worker_timeout", ...jobTimes(job) };
+      if (job.observed_at < job.deadline_at) {
+        return { status: "claimed", ...jobTimes(job), deadline_at: utc(job.deadline_at) };
+      }
+      return { status: "worker_timeout", ...jobTimes(job) };
     case "expired":
       return { status: "worker_unavailable", ...jobTimes(job) };
     case "timed_out":

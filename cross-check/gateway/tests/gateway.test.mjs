@@ -157,7 +157,7 @@ for (const [name, options, result] of [
       job_id: job.id,
       kind: "crosscheck",
       input: { question: QUESTION, context: "", ...options },
-      seconds_remaining: 117,
+      seconds_remaining: 1227,
     });
     assert.equal(job.owner_id, OWNER);
     assert.equal(job.claim_worker_id, f.workers[0].id);
@@ -808,14 +808,26 @@ test("an MCP wait can expire with a live claim and the same Job can still finish
   const response = f.call("crosscheck", f.input(id), { owner: OWNER });
   await reading;
   const claim = await (await f.worker(CLAIM, {})).json();
-  const expired = (await response).structuredContent;
+  const pending = await response;
+  assert.equal(pending.isError, undefined);
+  const expired = pending.structuredContent;
   assert.equal(expired.status, "mcp_wait_timeout");
   assert.equal(expired.job_id, claim.job_id);
   assert.ok(expired.claimed_at);
   assert.equal(storedJob(f, id).state, "claimed");
+  const job = storedJob(f, id);
+  assert.equal(expired.deadline_at, new Date(job.deadline_at).toISOString());
+  // The original registration TTL and tool wait both passed, but B can finish.
+  f.clock.now = job.claimed_at + 1_200_000;
+  const lookup = recoveryInput(id);
+  const stillRunning = await f.call("get_crosscheck_result", lookup, { owner: OWNER });
+  assert.equal(stillRunning.isError, undefined);
+  assert.equal(stillRunning.structuredContent.status, "claimed");
   const receipt = receiptFor(claim.job_id);
+  receipt.worker_elapsed_ms = 1_200_000;
+  receipt.result.metadata.provider_elapsed_seconds = 1200;
   await status(await f.worker(COMPLETE, receipt), 200, "completed");
-  const recovered = await f.call("get_crosscheck_result", recoveryInput(id), { owner: OWNER });
+  const recovered = await f.call("get_crosscheck_result", lookup, { owner: OWNER });
   assert.equal(recovered.structuredContent.execution_id, receipt.execution_id);
 });
 

@@ -179,7 +179,7 @@ def test_verified_job_rejects_invalid_input_fields(
     assert error.value.errors()[0]["loc"] == (field,)
 
 
-@pytest.mark.parametrize("timeout", [0.001, 90])
+@pytest.mark.parametrize("timeout", [0.001, 90, 1200])
 def test_verified_job_accepts_positive_timeout_up_to_limit(
     job_data: dict[str, object], timeout: float
 ) -> None:
@@ -189,7 +189,7 @@ def test_verified_job_accepts_positive_timeout_up_to_limit(
 
 
 @pytest.mark.parametrize(
-    "timeout", [0, -0.001, 90.001, float("nan"), float("inf"), "90", True]
+    "timeout", [0, -0.001, 1200.001, float("nan"), float("inf"), "90", True]
 )
 def test_verified_job_rejects_invalid_timeouts(
     job_data: dict[str, object], timeout: object

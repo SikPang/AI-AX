@@ -34,13 +34,15 @@ function fixture(t) {
     return { id: registered.job_id, registrationId: registered.test_question_id };
   }
 
-  async function complete({ options = GPT, result = successResult(options) } = {}) {
+  async function complete({ options = GPT, result = successResult(options), elapsedMs = 500 } = {}) {
     const queued = await enqueue({ options });
     const claimed = await claimJob(WORKER, [options.provider]);
     assert.equal(claimed.status, 200);
     assert.equal((await claimed.json()).job_id, queued.id);
-    clock.now += 500;
+    clock.now += elapsedMs;
     const receipt = receiptFor(queued.id, result);
+    receipt.worker_elapsed_ms = elapsedMs;
+    receipt.worker_finished_at = utc(clock.now);
     const response = await completeJob(WORKER, completionRequest(receipt));
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { status: "completed" });
@@ -139,7 +141,7 @@ test("only the authenticated owner can locate the Job or access its stored resul
 
 test("blocks result and metadata at their separate TTL boundaries without physical deletion", async (t) => {
   const f = fixture(t);
-  const completed = await f.complete();
+  const completed = await f.complete({ elapsedMs: 1_200_000 });
   const stored = f.saved(completed.id);
   const job = f.job(completed.id);
   const expired = {
@@ -214,7 +216,9 @@ test("maps queued and claimed deadlines without writing job state, including ove
   assert.equal((await response.json()).job_id, claimed.id);
   const claim = f.job(claimed.id);
   const claimedMeta = { job_id: claim.id, queued_at: utc(claim.queued_at), claimed_at: utc(claim.claimed_at) };
-  assert.deepEqual(await f.read(claimed.registrationId), { status: "claimed", ...claimedMeta });
+  assert.deepEqual(await f.read(claimed.registrationId), {
+    status: "claimed", ...claimedMeta, deadline_at: utc(claim.deadline_at),
+  });
   f.clock.now = claim.deadline_at;
   assert.deepEqual(await f.read(claimed.registrationId), { status: "worker_timeout", ...claimedMeta });
   f.clock.now = claim.deadline_at + 86_400_000;

@@ -328,7 +328,7 @@ async def stream_events(
             "Accept": "text/event-stream",
         },
         json=build_payload(job),
-        extensions={"timeout": httpx.Timeout(10.0, read=40.0).as_dict()},
+        extensions={"timeout": httpx.Timeout(10.0, read=job.timeout_seconds).as_dict()},
     )
     response = await client.send(
         request, auth=None, follow_redirects=False, stream=True

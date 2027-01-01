@@ -39,7 +39,6 @@ from app.providers.claude import (
 
 MODEL = "claude-sonnet-5-5"
 SESSION = "synthetic-session"
-FETCH_URL = "https://docs.python.org/3/"
 SEARCH_URL = "https://example.org/source"
 AUTH_STATUS = {
     "loggedIn": True,
@@ -75,7 +74,7 @@ def init(*, web: bool = False, **overrides: object) -> SystemMessage:
         data={
             "apiKeySource": "none",
             "session_id": SESSION,
-            "tools": ["WebFetch", "WebSearch"] if web else [],
+            "tools": ["WebSearch"] if web else [],
             "mcp_servers": [],
             "skills": [],
             "plugins": [],
@@ -114,22 +113,6 @@ def search_pair() -> tuple[AssistantMessage, UserMessage]:
             [ToolResultBlock("search")],
             tool_use_result={
                 "results": [{"content": [{"url": SEARCH_URL, "title": "Synthetic"}]}]
-            },
-        ),
-    )
-
-
-def fetch_pair(
-    url: str = FETCH_URL, returned_url: str = FETCH_URL
-) -> tuple[AssistantMessage, UserMessage]:
-    return (
-        AssistantMessage([ToolUseBlock("fetch", "WebFetch", {"url": url})], MODEL),
-        UserMessage(
-            [ToolResultBlock("fetch")],
-            tool_use_result={
-                "url": returned_url,
-                "code": 200,
-                "result": "Synthetic page summary",
             },
         ),
     )
@@ -525,21 +508,20 @@ async def test_result_preserves_actual_model_and_effort(job, model, effort, expe
     assert result.answer == (" raw answer " if expected is None else None)
 
 
-async def test_verified_search_and_fetch_sources_are_distinct(job):
+async def test_web_search_only_can_use_a_non_python_source(job):
     job = web_job(job)
     response = await runtime.collect_sdk_response(
         job,
-        stream(init(web=True), *search_pair(), *fetch_pair(), complete()),
+        stream(init(web=True), *search_pair(), complete()),
     )
     result = runtime.build_provider_result(job, response, 0.2)
     assert result.outcome == "b_complete"
     assert result.answer == complete().result
     assert result.evidence.claim_status is None
     assert result.evidence.search_performed is True
-    assert result.evidence.page_fetch_performed is True
+    assert result.evidence.page_fetch_performed is False
     assert [(source.url, source.source_type) for source in result.evidence.sources] == [
         (SEARCH_URL, "search_result"),
-        (FETCH_URL, "page_target"),
     ]
 
 
@@ -548,18 +530,22 @@ async def test_verified_search_and_fetch_sources_are_distinct(job):
     [
         [AssistantMessage([], MODEL)],
         [search_pair()[0]],
-        [*search_pair(), fetch_pair()[0]],
+        [
+            *search_pair(),
+            AssistantMessage(
+                [ToolUseBlock("followup", "WebSearch", {"query": "followup"})], MODEL
+            ),
+        ],
         [
             search_pair()[0],
             UserMessage([ToolResultBlock("search")], tool_use_result={"results": 7}),
         ],
-        [fetch_pair()[0], UserMessage([ToolResultBlock("fetch", is_error=True)])],
-        list(fetch_pair(returned_url="https://example.org/redirect")),
+        [search_pair()[0], UserMessage([ToolResultBlock("search", is_error=True)])],
         [
-            fetch_pair()[0],
+            search_pair()[0],
             UserMessage(
-                [ToolResultBlock("fetch")],
-                tool_use_result={"url": FETCH_URL, "code": 200, "result": True},
+                [ToolResultBlock("search")],
+                tool_use_result={"results": [{"content": [{"url": "javascript:bad"}]}]},
             ),
         ],
     ],
@@ -584,9 +570,16 @@ async def test_missing_pending_and_failed_web_evidence_do_not_succeed(job, messa
             search_pair()[0],
             UserMessage([ToolResultBlock("search"), ToolResultBlock("other")]),
         ],
-        [fetch_pair(url="https://docs.python.org.evil.invalid/")[0]],
-        [fetch_pair(url="https://fake@docs.python.org/")[0]],
-        [fetch_pair(url="https://docs.python.org:8080/")[0]],
+        [
+            AssistantMessage(
+                [
+                    ToolUseBlock(
+                        "fetch", "WebFetch", {"url": "https://docs.python.org/3/"}
+                    )
+                ],
+                MODEL,
+            )
+        ],
         [AssistantMessage([ServerToolUseBlock("srv", "web_fetch", {})], MODEL)],
     ],
 )
@@ -661,6 +654,12 @@ async def test_unexpected_tool_events_are_rejected(job, messages):
             ],
             "authentication_failed",
             "tool_permission_denied",
+        ),
+        (
+            True,
+            [init(web=True, tools=["WebSearch", "WebFetch"])],
+            "web_search_failed",
+            "unexpected_session_tools",
         ),
         (
             True,

@@ -52,6 +52,10 @@ class ProviderOptions(BaseModel):
 
 
 MAX_QUESTION_BYTES = 8192
+MAX_B_EXECUTION_SECONDS = 20 * 60
+RESULT_DELIVERY_SECONDS = 15
+MAX_CLAIM_SECONDS = 12 + MAX_B_EXECUTION_SECONDS + RESULT_DELIVERY_SECONDS
+MAX_WORKER_ELAPSED_MS = MAX_CLAIM_SECONDS * 1000
 
 
 class VerifiedJobInput(BaseModel):
@@ -61,7 +65,9 @@ class VerifiedJobInput(BaseModel):
     question: str
     context: Literal[""]
     options: ProviderOptions
-    timeout_seconds: float = Field(gt=0, le=90, strict=True, allow_inf_nan=False)
+    timeout_seconds: float = Field(
+        gt=0, le=MAX_B_EXECUTION_SECONDS, strict=True, allow_inf_nan=False
+    )
 
     @field_validator("question")
     @classmethod
@@ -207,4 +213,4 @@ class JobCompletion(BaseModel):
     worker_finished_at: AwareDatetime
     options: ProviderOptions
     fallback: ProviderFallback | None = None
-    worker_elapsed_ms: int = Field(ge=0, le=150_000, strict=True)
+    worker_elapsed_ms: int = Field(ge=0, le=MAX_WORKER_ELAPSED_MS, strict=True)

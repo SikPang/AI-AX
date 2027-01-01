@@ -1,10 +1,9 @@
 import {
-  DB_NOW_MS, EXECUTION_AND_RETURN_MS, PICKUP_MS, isScopedWorker, modelForProvider, validText,
+  DB_NOW_MS, MAX_CLAIM_MS, isScopedWorker, modelForProvider, validText,
 } from "./contracts.mjs";
 import { MAX_QUESTION_BYTES, importQuestionKey, openQuestion } from "./question-cipher.mjs";
 
 const NO_STORE = { "cache-control": "no-store" };
-const MAX_CLAIM_MS = PICKUP_MS + EXECUTION_AND_RETURN_MS;
 
 const CLAIM_JOB = `
     WITH clock(now_ms) AS (SELECT ${DB_NOW_MS})

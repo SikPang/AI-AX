@@ -1,7 +1,8 @@
-import { EXECUTION_AND_RETURN_MS, MAX_DRAFT_BYTES, PICKUP_MS, validText } from "./contracts.mjs";
+import { MAX_DRAFT_BYTES, validText } from "./contracts.mjs";
 import { isObject } from "./http.mjs";
 
-export const MAX_WAIT_MS = PICKUP_MS + EXECUTION_AND_RETURN_MS;
+// A Chat tool call can stop waiting while the Worker continues the registered Job.
+export const MAX_WAIT_MS = 117_000;
 const REQUEST_CLOSED = Symbol("request closed");
 const WAIT_EXPIRED = Symbol("wait expired");
 
