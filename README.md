@@ -21,7 +21,7 @@ AI를 실제 업무와 작업 흐름에 적용하는 AX 토이 프로젝트를 �
 Codex 프롬프트를 `[심층]`으로 시작하면 작업 전 상태를 기록하고, 응답 완료 시 Git 변경분을 읽기 전용으로 검수하는 훅.
 
 - **검수 후 처리** — P0·P1 지적은 재현과 수정을 요청한 뒤 자동 재검수하며 수정은 최대 세 번. P2·P3 지적은 화면과 결과 파일에 표시.
-- **설치 및 기록** — 저장소 루트에서 `bash review-process/install.sh`로 훅 설치. 회차별 결과는 Codex 설정 디렉터리 아래 `deep-review-runs/`에 저장.
+- **설치 및 기록** — macOS에서는 `bash review-process/install_mac.sh`, Windows Codex에서 Ubuntu WSL 검수를 연결하려면 Ubuntu에서 `bash review-process/install_wsl.sh`를 실행. 회차별 결과는 훅이 실행되는 Codex 설정 디렉터리 아래 `deep-review-runs/`에 저장.
 - [훅 활성화 및 사용 방법](review-process/README.md)
 
 <br/>

@@ -40,13 +40,13 @@ def lock_state(directory):
         yield
 
 
-def start_review(event, directory, task):
+def start_review(event, directory, task, resolve_cwd):
     status = directory / "status.json"
     if status.exists():
         return {}
     if event.get("permission_mode") == "plan":
         return notice("계획 모드에서는 자동 검수를 건너뛰었어요.")
-    cwd = Path(event["cwd"])
+    cwd = resolve_cwd(event["cwd"])
     try:
         root = Path(git(cwd, "rev-parse", "--show-toplevel"))
     except subprocess.CalledProcessError:
@@ -124,13 +124,13 @@ def stop_review(directory, state, codex_home, executable):
     return response
 
 
-def run(event, codex_home, executable):
+def run(event, codex_home, executable, resolve_cwd=Path):
     kind = event.get("hook_event_name")
     if kind == "UserPromptSubmit":
         prompt = event.get("prompt", "").lstrip(" \t")
         if event.get("agent_id") or not prompt.startswith(TAG):
             return {}
-        return start_review(event, state_directory(event, codex_home), prompt[len(TAG):].strip())
+        return start_review(event, state_directory(event, codex_home), prompt[len(TAG):].strip(), resolve_cwd)
     if kind not in ("Stop", "Interrupt"):
         return {}
     directory = state_directory(event, codex_home)
@@ -159,12 +159,12 @@ def run(event, codex_home, executable):
     return result
 
 
-def main():
+def main(resolve_cwd=Path):
     os.umask(0o077)
     default_home = os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))
     codex_home = Path(sys.argv[2] if len(sys.argv) > 2 else default_home).resolve()
     try:
-        result = run(json.load(sys.stdin), codex_home, sys.argv[1])
+        result = run(json.load(sys.stdin.buffer), codex_home, sys.argv[1], resolve_cwd)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         result = notice(f"자동 검수를 준비하지 못했어요. {exc}")
     if result:

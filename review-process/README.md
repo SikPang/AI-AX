@@ -32,21 +32,43 @@ Codex가 구현을 마치려는 시점에 **별도의 읽기 전용 Codex 리뷰
 | [`deep_review_hook.py`](deep_review_hook.py) | Hook 이벤트 처리, 턴 상태 저장, 알림과 수정 요청 반환 |
 | [`review_gate.py`](review_gate.py) | Git 스냅샷, 리뷰 실행, 결과 검증, CLI 실행 |
 | [`review_usage.py`](review_usage.py) | 리뷰 세션 로그 찾기, 선택적인 사용량 집계 |
-| [`install.sh`](install.sh) | 스크립트와 훅 설정 설치 |
+| [`install_mac.sh`](install_mac.sh) | macOS용 훅 설치 |
+| [`install_wsl.sh`](install_wsl.sh) | Ubuntu에 훅을 설치하고 Windows Codex와 연결 |
+| [`windows_bridge.py`](windows_bridge.py) | Windows 작업 폴더를 Ubuntu 경로로 변환하고 훅 실행 |
 | [`test_review_process.py`](test_review_process.py) | 모의 Codex를 사용하는 자동화 테스트 |
 
 ## 설치
 
-macOS, Linux 또는 WSL 환경에서 Bash, Git 2.31 이상, Python 3.8 이상과 로그인된 최신 Codex CLI가 필요해요.
+훅을 실행하는 환경에 Bash, Git 2.31 이상, Python 3.8 이상과 로그인된 최신 Codex CLI가 필요해요. 설치 시 다른 훅은 보존하고, 기존 `hooks.json`을 갱신할 때는 직전 파일을 `hooks.json.bak`에 저장해요. 훅 코드를 업데이트했다면 같은 설치 스크립트를 다시 실행해요.
+
+### macOS
+
+저장소 루트에서 실행해요.
 
 ```sh
-cd review-process
-./install.sh
+bash review-process/install_mac.sh
 ```
 
-설치 스크립트가 현재 컴퓨터의 실행 파일 경로를 찾아 `${CODEX_HOME:-$HOME/.codex}`에 스크립트와 훅 설정을 설치해요. 다른 훅은 보존하고, 기존 `hooks.json`을 변경할 때 `hooks.json.bak`에 직전 설정을 저장해요. 다른 컴퓨터에서도 그 컴퓨터의 환경에서 같은 명령을 실행하면 돼요. 스크립트는 복사해서 설치하므로, 코드를 바꾼 뒤에는 다시 설치해야 반영돼요.
+`${CODEX_HOME:-$HOME/.codex}`에 훅 설정과 실행 파일을 설치해요. 새 훅은 macOS Codex CLI의 `/hooks`에서 `UserPromptSubmit`, `Stop`, `Interrupt`를 확인하고 승인해요. [Codex 훅 문서](https://learn.chatgpt.com/docs/hooks)
 
-Codex CLI를 열고 `/hooks`에서 `UserPromptSubmit`, `Stop`, `Interrupt`를 확인하고 승인해요. 훅이 비활성화된 환경에서는 Codex의 훅 설정도 확인해 주세요. [Codex 훅 문서](https://learn.chatgpt.com/docs/hooks)
+### Windows Codex + Ubuntu WSL 2
+
+Windows에 있는 Git 프로젝트에서 Windows Codex로 메인 작업을 진행하고, `[심층]` 훅과 독립 리뷰는 Ubuntu WSL에서 실행해요. Ubuntu의 기본 사용자로 WSL 터미널을 열고, Codex 로그인 상태를 확인한 뒤 저장소 루트에서 실행해요.
+
+```sh
+codex login status
+bash review-process/install_wsl.sh
+```
+
+설치 스크립트는 Windows의 `CODEX_HOME`이나 `%USERPROFILE%\.codex`에서 `hooks.json`을 찾아 세 이벤트에 `wsl.exe --distribution <배포판> --exec` 호출을 등록해요. Windows Codex가 다른 설정 폴더를 사용한다면 경로를 직접 지정할 수 있어요.
+
+```sh
+bash review-process/install_wsl.sh --windows-codex-home 'C:\Users\이름\Codex Home'
+```
+
+새 훅은 **Windows Codex CLI**의 `/hooks`에서 `UserPromptSubmit`, `Stop`, `Interrupt`를 확인하고 승인해요. 이후 PowerShell에서 Windows 로컬 프로젝트를 열고 Windows Codex에 `[심층]`으로 시작하는 작업을 요청해요. Windows가 보낸 `cwd`(예를 들어 `C:\Users\이름\project`)를 브리지가 `wslpath`로 Ubuntu 경로로 바꾸며, 작업 전 스냅샷과 독립 리뷰는 Ubuntu에서 실행돼요. [Codex 훅 승인 안내](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
+
+리뷰는 Ubuntu의 Codex 구독 로그인과 모델 설정을 사용해요. 실행 기록은 Ubuntu의 `${CODEX_HOME:-$HOME/.codex}/deep-review-runs/`에서 확인할 수 있어요.
 
 ## 사용
 

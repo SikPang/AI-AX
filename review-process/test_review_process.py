@@ -6,8 +6,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import install_hooks
 from review_gate import git, snapshot
+from windows_bridge import wsl_working_directory
 
 
 SOURCE = Path(__file__).resolve().parent
@@ -70,7 +73,7 @@ class InstalledHooksTest(unittest.TestCase):
         self.event = dict(session_id="session", turn_id="turn", cwd=str(self.repository), permission_mode="default")
 
     def install(self, *, succeeds=True):
-        done = subprocess.run([SOURCE / "install.sh"], env=self.env, text=True, capture_output=True)
+        done = subprocess.run([SOURCE / "install_mac.sh"], env=self.env, text=True, capture_output=True)
         self.assertEqual(done.returncode == 0, succeeds, done.stderr)
         if succeeds:
             self.hooks = json.loads(self.config.read_text())["hooks"]
@@ -162,6 +165,54 @@ class InstalledHooksTest(unittest.TestCase):
         tree = snapshot(self.repository)
         self.assertEqual(git(self.repository, "show", f"{tree}:result.txt"), "after")
         self.assertEqual(index.read_bytes(), original_index)
+
+    def test_wsl_installs_bridge_and_updates_only_windows_hook_config(self):
+        windows_home = self.home.parent / "Windows Codex"
+        windows_home.mkdir()
+        windows_config = windows_home / "hooks.json"
+        previous = ("wsl.exe --distribution Ubuntu --exec /usr/bin/python3 -B "
+                    "/home/previous/.codex/hooks/deep-review/windows_bridge.py "
+                    "/home/previous/bin/codex /home/previous/.codex")
+        other = {"type": "command", "command": "echo unrelated"}
+        original = {"hooks": {"Stop": [{"hooks": [other, {"type": "command", "command": previous}]}]}}
+        windows_config.write_text(json.dumps(original))
+        self.config.write_text("Ubuntu hook settings")
+        with patch.dict(os.environ, dict(self.env, WSL_DISTRO_NAME="Ubuntu")), patch(
+            "install_hooks.windows_codex_home", return_value=windows_home,
+        ):
+            install_hooks.install("wsl", None)
+            config = windows_config.read_bytes()
+            install_hooks.install("wsl", None)
+        self.assertEqual(windows_config.read_bytes(), config)
+        self.assertEqual(json.loads(windows_config.with_suffix(".json.bak").read_bytes()), original)
+        self.assertEqual(self.config.read_text(), "Ubuntu hook settings")
+        hooks = json.loads(config)["hooks"]
+        self.assertEqual(hooks["Stop"][0], {"hooks": [other]})
+        bridge = self.home / "hooks" / "deep-review" / "windows_bridge.py"
+        self.assertTrue(bridge.is_file())
+        for event, timeout in install_hooks.EVENT_TIMEOUTS.items():
+            handler = hooks[event][-1]["hooks"][0]
+            self.assertEqual(handler["timeout"], timeout)
+            args = shlex.split(handler["command"])
+            self.assertEqual(args[:4], ["wsl.exe", "--distribution", "Ubuntu", "--exec"])
+            self.assertEqual(args[6], str(bridge))
+
+    def test_windows_bridge_translates_unicode_project_directory(self):
+        windows_path = "C:\\Users\\Name\\프로젝트 with spaces"
+        with patch("windows_bridge.subprocess.check_output", return_value=f"{self.repository}\n") as convert:
+            self.assertEqual(wsl_working_directory(windows_path), self.repository)
+        convert.assert_called_once_with(["/usr/bin/wslpath", "-a", "-u", windows_path], text=True)
+
+    def test_reinstall_keeps_current_hook_before_later_unrelated_hooks(self):
+        command = ("wsl.exe --distribution Ubuntu --exec /usr/bin/python3 -B "
+                   "/home/user/.codex/hooks/deep-review/windows_bridge.py /bin/codex /home/user/.codex")
+        other = {"hooks": [{"type": "command", "command": "echo unrelated"}]}
+        config = {"hooks": {
+            event: [{"hooks": [{"type": "command", "command": command, "timeout": timeout}]}, other]
+            for event, timeout in install_hooks.EVENT_TIMEOUTS.items()
+        }}
+        original = json.dumps(config).encode("utf-8")
+        self.assertEqual(install_hooks.updated_hooks(self.config, original, command), original)
 
 
 if __name__ == "__main__":
